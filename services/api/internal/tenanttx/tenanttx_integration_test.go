@@ -536,7 +536,7 @@ func TestIntegrationAuditProtectionsIntact(t *testing.T) {
 	var auditID string
 	err := tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
 		return tx.QueryRowContext(ctx,
-			"INSERT INTO audit_log (provider_id, actor_user_id, actor_email, action) VALUES ($1, $2, $3, 'it.test') RETURNING id",
+			"INSERT INTO audit_log (provider_id, customer_id, actor_user_id, actor_email, action) VALUES ($1, NULL, $2, $3, 'it.providerwide') RETURNING id",
 			itProvider1, fx.admin1User, "admin1@it.example").Scan(&auditID)
 	})
 	if err != nil {
@@ -544,6 +544,19 @@ func TestIntegrationAuditProtectionsIntact(t *testing.T) {
 	}
 	if auditID == "" {
 		t.Fatal("audit INSERT returned empty id")
+	}
+
+	var customerAuditID string
+	err = tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx,
+			"INSERT INTO audit_log (provider_id, customer_id, actor_user_id, actor_email, action) VALUES ($1, $2, $3, $4, 'it.customer') RETURNING id",
+			itProvider1, itCustomer1a, fx.admin1User, "admin1@it.example").Scan(&customerAuditID)
+	})
+	if err != nil {
+		t.Fatalf("provider customer-audit INSERT: %v", err)
+	}
+	if customerAuditID == "" {
+		t.Fatal("customer audit INSERT returned empty id")
 	}
 
 	// Separate transactions per rejected statement (a failed
@@ -568,9 +581,14 @@ func TestIntegrationAuditProtectionsIntact(t *testing.T) {
 		t.Errorf("audit DELETE error = %v, want permission denied", err)
 	}
 
+	// Migration 000007: customer-scoped sessions see only their
+	// own customer's audit rows; provider-wide rows stay hidden.
 	err = tenanttx.WithTx(ctx, app, itViewerClaims(), func(tx *sql.Tx) error {
-		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM audit_log WHERE action = 'it.test'"); n != 1 {
-			t.Errorf("viewer audit rows visible = %d, want 1", n)
+		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM audit_log WHERE action = 'it.providerwide'"); n != 0 {
+			t.Errorf("viewer provider-wide audit rows visible = %d, want 0 (migration 000007)", n)
+		}
+		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM audit_log WHERE action = 'it.customer'"); n != 1 {
+			t.Errorf("viewer own-customer audit rows visible = %d, want 1", n)
 		}
 		return nil
 	})
