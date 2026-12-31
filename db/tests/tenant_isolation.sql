@@ -161,6 +161,12 @@ SELECT pg_temp.expect_blocked(
 SELECT pg_temp.expect_blocked(
     $q$DELETE FROM audit_log WHERE provider_id = '11111111-1111-1111-1111-111111111111'$q$,
     'privileged DELETE audit_log (trigger)', true);
+-- Carve-out abuse (KUB-38 Finding 2): changing id together with nulling
+-- actor_user_id must NOT pass the FK exception (every column compared).
+SELECT pg_temp.expect_blocked(
+    $q$UPDATE audit_log SET id = gen_random_uuid(), actor_user_id = NULL
+       WHERE provider_id = '11111111-1111-1111-1111-111111111111' AND actor_user_id IS NOT NULL$q$,
+    'privileged UPDATE audit_log id+actor (carve-out abuse)', true);
 
 -- 7) Deleting an actor user nulls ONLY actor_user_id (KUB-37 Finding 2):
 -- audit rows survive with provider_id intact and no dangling actor link.

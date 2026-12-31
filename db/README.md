@@ -37,6 +37,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000002_audit_actor_fk.u
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000003_customers_with_check.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000004_viewer_role.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000005_viewer_membership.up.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000006_audit_trigger_id.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
 # rollback: psql "$DATABASE_URL" -f db/migrations/000001_initial_schema.down.sql
 ```
