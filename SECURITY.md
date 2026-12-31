@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 Do NOT open a public issue with exploit details. Contact the maintainer
 privately via GitHub (hamadalikhan8770/kubernets) security advisories, or the
-workspace owner. We aim to acknowledge within 7 days.
+workspace owner.
 
 ## Product security principles
 - Collector is read-only and least-privilege by default.
