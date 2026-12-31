@@ -6,6 +6,36 @@
 -- Everything runs in one transaction and is rolled back at the end.
 BEGIN;
 
+-- KUB-37 Finding 1 helper: distinguish three outcomes for "must be blocked":
+--   * expected rejection (42501 grant/RLS, or the append-only trigger's
+--     P0001 when p_expect_append_only) -> passes via the v_blocked flag;
+--   * operation SUCCEEDS -> v_blocked stays false and the RAISE below fires
+--     OUTSIDE the inner exception block, so it can never be caught by this
+--     helper (regression guard against the old false-positive pattern where
+--     the test's own P0001 raise was caught by WHEN raise_exception);
+--   * any other database error -> propagates and fails the test.
+CREATE OR REPLACE FUNCTION pg_temp.expect_blocked(p_sql text, p_desc text, p_expect_append_only boolean DEFAULT false)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE v_blocked boolean := false;
+BEGIN
+    BEGIN
+        EXECUTE p_sql;
+    EXCEPTION
+        WHEN insufficient_privilege THEN
+            v_blocked := true;
+        WHEN raise_exception THEN
+            IF p_expect_append_only AND SQLERRM LIKE 'audit_log is append-only%' THEN
+                v_blocked := true;
+            ELSE
+                RAISE;
+            END IF;
+    END;
+    IF NOT v_blocked THEN
+        RAISE EXCEPTION 'FAIL: % was allowed (%)', p_desc, p_sql;
+    END IF;
+    RAISE NOTICE 'OK (blocked): %', p_desc;
+END $$;
+
 -- Fixed test UUIDs (deterministic, easy to read in failures).
 -- providers: 1111.. (P1), 2222.. (P2)
 -- customers: a111.. (P1), a222.. (P1), a333.. (P2)
@@ -68,18 +98,11 @@ BEGIN
     END IF;
 END $$;
 
--- 3) Cross-tenant INSERT must be rejected by the WITH CHECK policy.
-DO $$
-BEGIN
-    INSERT INTO clusters (provider_id, customer_id, name)
-    VALUES ('22222222-2222-2222-2222-222222222222', 'a3333333-3333-3333-3333-333333333333', 'evil');
-    RAISE EXCEPTION 'FAIL: cross-tenant insert was allowed';
-EXCEPTION
-    WHEN insufficient_privilege THEN
-        RAISE NOTICE 'OK: cross-tenant insert blocked by RLS';
-    WHEN raise_exception THEN
-        RAISE EXCEPTION 'FAIL: cross-tenant insert failed with unexpected error';
-END $$;
+-- 3) Cross-tenant INSERT must be rejected by the WITH CHECK policy (RLS -> 42501).
+SELECT pg_temp.expect_blocked(
+    $q$INSERT INTO clusters (provider_id, customer_id, name)
+       VALUES ('22222222-2222-2222-2222-222222222222', 'a3333333-3333-3333-3333-333333333333', 'evil')$q$,
+    'cross-tenant INSERT into clusters (RLS WITH CHECK)', false);
 
 -- 4) Customer-scoped context (customer a111): only that customer's rows.
 SET LOCAL app.customer_id = 'a1111111-1111-1111-1111-111111111111';
@@ -96,18 +119,27 @@ BEGIN
     END IF;
 END $$;
 
--- 5) Audit log is append-only for the application role.
+-- 5) Audit log is append-only for the application role (grant-level: the
+-- app role has only SELECT/INSERT on audit_log, so UPDATE/DELETE -> 42501).
 SET LOCAL app.customer_id = '';
 INSERT INTO audit_log (provider_id, actor_user_id, action)
 VALUES ('11111111-1111-1111-1111-111111111111', 'b1111111-1111-1111-1111-111111111111', 'test.insert');
-DO $$
-BEGIN
-    UPDATE audit_log SET action = 'tampered' WHERE provider_id = '11111111-1111-1111-1111-111111111111';
-    RAISE EXCEPTION 'FAIL: audit_log UPDATE was allowed';
-EXCEPTION
-    WHEN insufficient_privilege OR raise_exception THEN
-        RAISE NOTICE 'OK: audit_log mutation blocked';
-END $$;
+SELECT pg_temp.expect_blocked(
+    $q$UPDATE audit_log SET action = 'tampered' WHERE provider_id = '11111111-1111-1111-1111-111111111111'$q$,
+    'app-role UPDATE audit_log', false);
+SELECT pg_temp.expect_blocked(
+    $q$DELETE FROM audit_log WHERE provider_id = '11111111-1111-1111-1111-111111111111'$q$,
+    'app-role DELETE audit_log', false);
+
+-- 6) Audit mutation trigger rejects even privileged mutations (superuser
+-- bypasses grants/RLS, but BEFORE UPDATE/DELETE trigger still fires -> P0001).
+RESET ROLE;
+SELECT pg_temp.expect_blocked(
+    $q$UPDATE audit_log SET action = 'tampered' WHERE provider_id = '11111111-1111-1111-1111-111111111111'$q$,
+    'privileged UPDATE audit_log (trigger)', true);
+SELECT pg_temp.expect_blocked(
+    $q$DELETE FROM audit_log WHERE provider_id = '11111111-1111-1111-1111-111111111111'$q$,
+    'privileged DELETE audit_log (trigger)', true);
 
 RESET ROLE;
 ROLLBACK;
