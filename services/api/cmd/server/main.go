@@ -65,7 +65,7 @@ func newHandler(verifier *auth.Verifier) http.Handler {
 	})
 
 	protected := http.NewServeMux()
-	protected.Handle("/api/v1/me", authz.Require(authz.PermissionMeRead)(meHandler))
+	protected.Handle("/api/v1/me", authz.Require(authz.PermissionMeRead)(http.HandlerFunc(meHandler)))
 	mux.Handle("/", auth.Middleware(verifier)(protected))
 	return mux
 }
