@@ -20,7 +20,7 @@ require explicit user approval.
 | KUB-5 | Scaffold public repo structure (feature branch + PR) | Done — PR #1 squash-merged, merge commit 7a1e666 |
 | KUB-6 | CI/CD: lint, test, build, scan + branch protection | Done — PR #2 merged (da40d16, run 53012968061); branch protection verified 2026-12-31 (main protected=true; six required checks registered by owner) |
 | KUB-7 | Docker + Helm groundwork | Done — PR #3; CI run 53014194255 all 6 jobs pass (docker build api+collector, helm lint/template, govulncheck on Go 1.26, structure, gitleaks, npm-audit self-skip); live kind install not performed (no cluster env in sandbox) |
-| KUB-8 | Provider/customer/user model + tenant-scoped schema | In Progress — PostgreSQL migration (providers/customers/users/clusters/audit_log, RLS) + tenant-isolation integration test via CI db-migrations job |
+| KUB-8 | Provider/customer/user model + tenant-scoped schema | Done — PR #4 merged (ae56e15); CI run 53021202605 all jobs pass incl. DB migrations + tenant isolation (apply on empty PG16, RLS assertions, rollback+reapply) |
 
 ## What exists now
 - Monorepo scaffold: `app/`, `services/api/`, `services/collector/`,
