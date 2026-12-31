@@ -281,7 +281,13 @@ both necessary and, for actor 2, sufficient in combination with review.
    branch-protection administration (403 on all protection APIs).
    Exact owner steps recorded in `docs/PROJECT_STATE.md`, KUB-46 row;
    KUB-46 is not complete until GitHub confirms both contexts as
-   required on protected `main`.)*
+   required on protected `main`.)* **Completed later on 2026-12-31:**
+   the repo owner applied the change in the GitHub UI, and it was
+   independently re-verified via the GitHub branch API — `main`
+   protected and enabled with all eight required contexts including
+   both PostgreSQL checks (GitHub Actions app 15368). KUB-46 is Done
+   in Linear with that evidence; the audit note above is preserved as
+   the historical record of the blocked interval.
 
 ## 7. Acceptability verdicts and pre-launch gate
 
