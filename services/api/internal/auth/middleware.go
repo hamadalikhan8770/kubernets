@@ -67,7 +67,16 @@ func authenticate(r *http.Request, v *Verifier) (*Claims, bool) {
 	if v == nil {
 		return nil, false // fail closed on misconfiguration
 	}
-	token, ok := bearerToken(r.Header.Get("Authorization"))
+	// Exactly one Authorization header value is required.
+	// Header.Get would silently return the first value when a
+	// client sends duplicates, so inspect Values explicitly and
+	// reject zero or multiple values (fail closed) — never
+	// authenticate on one of several values.
+	values := r.Header.Values("Authorization")
+	if len(values) != 1 {
+		return nil, false
+	}
+	token, ok := bearerToken(values[0])
 	if !ok {
 		return nil, false
 	}

@@ -165,6 +165,43 @@ func TestMiddlewareRejections(t *testing.T) {
 	}
 }
 
+func TestMiddlewareDuplicateAuthorizationHeaders(t *testing.T) {
+	f := newFixture(t)
+	v := newVerifier(t, f)
+
+	validToken := signToken(t, rsaHeader("rsa-1"), baseClaims(), rsaSigner(f.rsaKey))
+	otherRSA, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate other RSA key: %v", err)
+	}
+	invalidToken := signToken(t, rsaHeader("rsa-1"), baseClaims(), rsaSigner(otherRSA))
+
+	cases := []struct {
+		name    string
+		headers []string
+	}{
+		{name: "valid then invalid", headers: []string{"Bearer " + validToken, "Bearer " + invalidToken}},
+		{name: "invalid then valid", headers: []string{"Bearer " + invalidToken, "Bearer " + validToken}},
+		{name: "identical valid twice", headers: []string{"Bearer " + validToken, "Bearer " + validToken}},
+		{name: "identical invalid twice", headers: []string{"Bearer " + invalidToken, "Bearer " + invalidToken}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			next := &captureHandler{}
+			handler := auth.Middleware(v)(next)
+			rec := runMiddlewareRequest(handler, func(r *http.Request) {
+				for _, h := range tc.headers {
+					r.Header.Add("Authorization", h)
+				}
+			})
+			assertGeneric401(t, rec)
+			if next.called {
+				t.Fatal("downstream handler was called with duplicate Authorization headers")
+			}
+		})
+	}
+}
+
 func TestMiddlewareJWKSFailure(t *testing.T) {
 	f := newFixture(t)
 	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

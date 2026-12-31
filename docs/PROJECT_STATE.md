@@ -25,7 +25,7 @@ Next milestone: **Authentication and multi-tenancy** (KUB-9 OIDC/RBAC, KUB-10 au
 | KUB-37 | KUB-8 follow-up: audit test correctness, audit FK, customer RLS writes | Done — PR #6 merged (6e6a166); run 53022861536 all 7 jobs pass (migrations 000001-000004 on empty PG16, isolation tests, rollback/reapply). Follow-ups: KUB-38, KUB-39 |
 | KUB-38 | KUB-37 follow-up: viewer SET ROLE, audit trigger id, audit visibility | Done — PR #8 merged (see wrap-up); run 53024455905 all 7 jobs pass (migrations 000001-000007 on empty PG16, isolation + non-superuser session tests, rollback/reapply). Next: KUB-9 OIDC + RBAC using verified DB roles. Follow-up: KUB-39 |
 | KUB-39 | KUB-38 follow-up: audit actor-null loophole (RESTRICT + strict trigger), PROJECT_STATE consistency | Done — PR #10 merged (see wrap-up); run 53025392194 all 7 jobs pass (migrations 000001-000008 on empty PG16, isolation suite, rollback/reapply); independent review pass completed pre-merge with no blocking defects. Next: KUB-9 OIDC + RBAC as small separately-tested tasks |
-| KUB-9 | OIDC auth + RBAC enforcement | In Progress — sub-issues: KUB-41 verification (done), KUB-40 middleware (done), KUB-43 tenant context, KUB-42 RBAC |
+| KUB-9 | OIDC auth + RBAC enforcement | In Progress — sub-issues: KUB-41 verification (done), KUB-40 middleware (done; duplicate-header follow-up landing), KUB-43 tenant context, KUB-42 RBAC |
 
 ## What exists now
 - Monorepo scaffold: `app/`, `services/api/`, `services/collector/`,
@@ -35,9 +35,9 @@ Next milestone: **Authentication and multi-tenancy** (KUB-9 OIDC/RBAC, KUB-10 au
   (KUB-8, hardened by KUB-37/38/39) — tenant schema with forced RLS,
   append-only audit, DB-level viewer role; see `db/README.md`.
 - Auth: OIDC token verification (KUB-41) + bearer middleware
-  (KUB-40) done; login not implemented, tenant context/RBAC
-  next (KUB-43/42). `/healthz` is unauthenticated groundwork
-  only.
+  (KUB-40, incl. duplicate-Authorization rejection) done; login
+  not implemented, tenant context/RBAC next (KUB-43/42).
+  `/healthz` is unauthenticated groundwork only.
 - Root docs: `AGENTS.md`, `MASTER_AGENT_PROMPT.md`, `SECURITY.md`,
   `README.md`, `.gitignore`, `.env.example`.
 - Test: `./scripts/check-structure.sh` (structure + required docs + ignore rules).

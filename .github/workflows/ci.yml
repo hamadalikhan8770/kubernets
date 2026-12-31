@@ -45,6 +45,9 @@ jobs:
       - name: Go tests
         if: hashFiles('go.mod') != ''
         run: go test ./...
+      - name: Go tests (race detector)
+        if: hashFiles('go.mod') != ''
+        run: go test -race ./...
       - name: Gofmt check
         if: hashFiles('go.mod') != ''
         run: |
