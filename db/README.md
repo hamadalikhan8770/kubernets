@@ -40,7 +40,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000005_viewer_membershi
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000006_audit_trigger_id.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000007_audit_visibility.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
-# rollback: psql "$DATABASE_URL" -f db/migrations/000001_initial_schema.down.sql
+# rollback: apply the .down.sql files in reverse order (000007 -> 000001)
 ```
 
 CI runs the same migration + test against a PostgreSQL 16 service

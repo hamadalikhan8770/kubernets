@@ -226,6 +226,18 @@ RESET ROLE;
 INSERT INTO audit_log (provider_id, customer_id, action) VALUES
     ('11111111-1111-1111-1111-111111111111', NULL, 'provider.wide.event'),
     ('11111111-1111-1111-1111-111111111111', 'a2222222-2222-2222-2222-222222222222', 'other.customer.event');
+-- Write side (app role under customer ctx): provider-wide audit INSERT
+-- rejected by WITH CHECK; own-customer audit INSERT allowed.
+SET LOCAL ROLE kubeservice_app;
+SET LOCAL app.provider_id = '11111111-1111-1111-1111-111111111111';
+SET LOCAL app.customer_id = 'a1111111-1111-1111-1111-111111111111';
+SELECT pg_temp.expect_blocked(
+    $q$INSERT INTO audit_log (provider_id, customer_id, action)
+       VALUES ('11111111-1111-1111-1111-111111111111', NULL, 'sneaky.wide')$q$,
+    'customer-ctx INSERT provider-wide audit row (WITH CHECK)', false);
+INSERT INTO audit_log (provider_id, customer_id, action)
+VALUES ('11111111-1111-1111-1111-111111111111', 'a1111111-1111-1111-1111-111111111111', 'own.customer.event');
+RESET ROLE;
 SET LOCAL ROLE kubeservice_viewer;
 SET LOCAL app.provider_id = '11111111-1111-1111-1111-111111111111';
 SET LOCAL app.customer_id = 'a1111111-1111-1111-1111-111111111111';
@@ -234,16 +246,16 @@ BEGIN
     IF EXISTS (SELECT 1 FROM audit_log WHERE action IN ('provider.wide.event', 'other.customer.event')) THEN
         RAISE EXCEPTION 'FAIL: customer session leaked provider-wide/other-customer audit rows';
     END IF;
-    IF (SELECT count(*) FROM audit_log) <> 1 THEN
-        RAISE EXCEPTION 'FAIL: customer session must see exactly its own 1 audit row, saw %', (SELECT count(*) FROM audit_log);
+    IF (SELECT count(*) FROM audit_log) <> 2 THEN
+        RAISE EXCEPTION 'FAIL: customer session must see exactly its own 2 audit rows, saw %', (SELECT count(*) FROM audit_log);
     END IF;
 END $$;
 -- Provider context (no customer) still sees all provider audit rows.
 SET LOCAL app.customer_id = '';
 DO $$
 BEGIN
-    IF (SELECT count(*) FROM audit_log) <> 4 THEN
-        RAISE EXCEPTION 'FAIL: provider session must see all 4 P1 audit rows, saw %', (SELECT count(*) FROM audit_log);
+    IF (SELECT count(*) FROM audit_log) <> 5 THEN
+        RAISE EXCEPTION 'FAIL: provider session must see all 5 P1 audit rows, saw %', (SELECT count(*) FROM audit_log);
     END IF;
 END $$;
 RESET ROLE;
