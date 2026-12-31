@@ -13,6 +13,10 @@ PostgreSQL schema for KubeService Report. Entities follow the Notion
   roles are cluster-global).
 - `migrations/000002_audit_actor_fk.{up,down}.sql` — audit actor FK
   deletion policy: `ON DELETE SET NULL (actor_user_id)` only.
+- `migrations/000003_customers_with_check.{up,down}.sql` — customers
+  RLS `WITH CHECK` also enforces the customer scope.
+- `migrations/000004_viewer_role.{up,down}.sql` — SELECT-only
+  `kubeservice_viewer` role for `customer_viewer` sessions.
 - `tests/tenant_isolation.sql` — integration test proving provider
   isolation, customer scoping, blocked cross-tenant inserts, and
   append-only audit rows. Runs in one transaction, rolled back.
@@ -27,6 +31,8 @@ docker compose up -d postgres
 export DATABASE_URL='postgres://kubeservice:change-me-local-only@localhost:5432/kubeservice?sslmode=disable'
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000001_initial_schema.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000002_audit_actor_fk.up.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000003_customers_with_check.up.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000004_viewer_role.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
 # rollback: psql "$DATABASE_URL" -f db/migrations/000001_initial_schema.down.sql
 ```
@@ -44,6 +50,10 @@ rollback-and-reapply pass.
   sessions, `SET LOCAL app.customer_id = '<uuid>'`.
 - Runtime DB access uses the `kubeservice_app` role (created by the
   migration, NOLOGIN in local dev; deployment provisions LOGIN).
+  `customer_viewer` sessions instead run as `kubeservice_viewer`
+  (SELECT-only grants, migration 000004) — KUB-9 middleware will
+  `SET LOCAL ROLE` by token role claim, so read-only is enforced by
+  database privileges, not only frontend/API checks.
 - Composite foreign keys `(customer_id, provider_id)` make
   cross-provider linkage impossible even for privileged writers.
 - `audit_log` is append-only: the app role has no UPDATE/DELETE

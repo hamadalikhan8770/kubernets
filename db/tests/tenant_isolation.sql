@@ -1,6 +1,6 @@
 -- KUB-8 integration test: tenant isolation via RLS.
 -- Run with psql ON_ERROR_STOP=1 against a database migrated with
--- 000001_initial_schema.up.sql. Seeds two providers, runs as the
+-- db/migrations/*.up.sql. Seeds two providers, runs as the
 -- kubeservice_app role, and asserts cross-tenant invisibility,
 -- customer scoping, blocked cross-tenant inserts, and append-only audit.
 -- Everything runs in one transaction and is rolled back at the end.
@@ -119,6 +119,27 @@ BEGIN
     END IF;
 END $$;
 
+-- 4b) Customer-scoped WRITES (app role, customer ctx = a111): WITH CHECK must
+-- reject creating/modifying another customer's row (KUB-37 Finding 3).
+SELECT pg_temp.expect_blocked(
+    $q$INSERT INTO customers (id, provider_id, name)
+       VALUES ('a9999999-9999-9999-9999-999999999999', '11111111-1111-1111-1111-111111111111', 'evil')$q$,
+    'customer-scoped INSERT of other customer (customers WITH CHECK)', false);
+DO $$
+DECLARE v_rows integer;
+BEGIN
+    UPDATE customers SET name = 'evil' WHERE id = 'a2222222-2222-2222-2222-222222222222';
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    IF v_rows <> 0 THEN
+        RAISE EXCEPTION 'FAIL: customer a111 modified sibling customer a222 (% rows)', v_rows;
+    END IF;
+    UPDATE customers SET name = name WHERE id = 'a1111111-1111-1111-1111-111111111111';
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    IF v_rows <> 1 THEN
+        RAISE EXCEPTION 'FAIL: customer a111 could not update its own row (% rows)', v_rows;
+    END IF;
+END $$;
+
 -- 5) Audit log is append-only for the application role (grant-level: the
 -- app role has only SELECT/INSERT on audit_log, so UPDATE/DELETE -> 42501).
 SET LOCAL app.customer_id = '';
@@ -156,6 +177,40 @@ BEGIN
         RAISE EXCEPTION 'FAIL: P1 audit rows must have actor_user_id nulled';
     END IF;
 END $$;
+
+-- 8) customer_viewer DB sessions run as kubeservice_viewer: SELECT-only at
+-- grant level (KUB-37 Finding 3; KUB-9 middleware SETs this role from the
+-- token role claim). Positive: reads own-customer rows. Negative: every
+-- write is denied by grants, even inside its own tenant scope.
+SET LOCAL ROLE kubeservice_viewer;
+SET LOCAL app.provider_id = '11111111-1111-1111-1111-111111111111';
+SET LOCAL app.customer_id = 'a1111111-1111-1111-1111-111111111111';
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM clusters) <> 1 THEN
+        RAISE EXCEPTION 'FAIL: viewer must read exactly its own 1 cluster';
+    END IF;
+    IF (SELECT count(*) FROM customers) <> 1 THEN
+        RAISE EXCEPTION 'FAIL: viewer must read exactly its own customer row';
+    END IF;
+END $$;
+SELECT pg_temp.expect_blocked(
+    $q$INSERT INTO clusters (provider_id, customer_id, name)
+       VALUES ('11111111-1111-1111-1111-111111111111', 'a1111111-1111-1111-1111-111111111111', 'viewer-evil')$q$,
+    'viewer INSERT cluster (own customer, read-only grant)', false);
+SELECT pg_temp.expect_blocked(
+    $q$INSERT INTO clusters (provider_id, customer_id, name)
+       VALUES ('11111111-1111-1111-1111-111111111111', 'a2222222-2222-2222-2222-222222222222', 'viewer-cross')$q$,
+    'viewer INSERT cluster (other customer)', false);
+SELECT pg_temp.expect_blocked(
+    $q$UPDATE customers SET name = 'evil' WHERE id = 'a1111111-1111-1111-1111-111111111111'$q$,
+    'viewer UPDATE own customer row (read-only grant)', false);
+SELECT pg_temp.expect_blocked(
+    $q$DELETE FROM clusters WHERE id = 'c1111111-1111-1111-1111-111111111111'$q$,
+    'viewer DELETE own cluster (read-only grant)', false);
+SELECT pg_temp.expect_blocked(
+    $q$UPDATE providers SET name = 'evil' WHERE id = '11111111-1111-1111-1111-111111111111'$q$,
+    'viewer provider-level UPDATE providers', false);
 
 RESET ROLE;
 ROLLBACK;
