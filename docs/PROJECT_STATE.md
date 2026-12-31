@@ -26,7 +26,9 @@ Next milestone: **Authentication and multi-tenancy** (KUB-9 OIDC/RBAC, KUB-10 au
 | KUB-38 | KUB-37 follow-up: viewer SET ROLE, audit trigger id, audit visibility | Done — PR #8 merged (see wrap-up); run 53024455905 all 7 jobs pass (migrations 000001-000007 on empty PG16, isolation + non-superuser session tests, rollback/reapply). Next: KUB-9 OIDC + RBAC using verified DB roles. Follow-up: KUB-39 |
 | KUB-39 | KUB-38 follow-up: audit actor-null loophole (RESTRICT + strict trigger), PROJECT_STATE consistency | Done — PR #10 merged (see wrap-up); run 53025392194 all 7 jobs pass (migrations 000001-000008 on empty PG16, isolation suite, rollback/reapply); independent review pass completed pre-merge with no blocking defects. Next: KUB-9 OIDC + RBAC as small separately-tested tasks |
 | KUB-44 | Enforce restricted PostgreSQL connection identity in tenanttx | Done — PR #20 merged (8e42b25); run 53034753569 all 8 jobs pass (vet/test/-race/gofmt/govulncheck, real-PG16 integration incl. restricted/superuser/BYPASSRLS/other-role connection tests, migrations+isolation, docker build, helm, npm audit, gitleaks, structure). `WithTx` fails closed unless session_user/current_user are exactly `kubeservice_app` (non-superuser, non-BYPASSRLS); both tenant GUCs always set transaction-locally (provider sessions clear customer to ''); lib/pq v1.10.9 vendored (no CI `go get`); compose now requires env-supplied admin + app-role passwords, no committed defaults |
-| KUB-9 | OIDC auth + RBAC enforcement | In Progress — sub-issues: KUB-41 verification (done), KUB-40 middleware (done incl. duplicate-header follow-up, PR #16), KUB-43 tenant context (done, PR #18), KUB-44 connection identity (done, PR #20), KUB-42 RBAC (next; precondition met, not started) |
+| KUB-9 | OIDC auth + RBAC enforcement | In Progress — sub-issues: KUB-41 verification (done), KUB-40 middleware (done incl. duplicate-header follow-up, PR #16), KUB-43 tenant context (done, PR #18), KUB-44 connection identity (done, PR #20), KUB-42 RBAC enforcement (done, PR #22), KUB-45 GUC-spoofability evaluation (open follow-up under KUB-9) |
+| KUB-42 | RBAC route enforcement | Done — PR #22 merged (710e1df); run 53036504512 all 8 jobs pass (vet/test/-race/gofmt/govulncheck incl. full role×permission matrix tests, real-PG16 integration, migrations+isolation, docker, helm, npm audit, gitleaks, structure). Centralized `internal/authz.Require(permission)` middleware over verified claims only; default-deny unknown roles/permissions; generic 401/403. `/api/v1/me` guarded (`me.read`); `/healthz` public; no placeholder routes (`reports.read`/`provider.administer`/`data.write` defined for future handlers — `data.write` is a recorded least-privilege assumption) |
+| KUB-45 | Evaluate PostgreSQL custom-GUC tenant-context spoofability | Open (Backlog) — separate follow-up under KUB-9; KUB-43/44 behaviour unchanged until the design is evaluated on real PostgreSQL |
 
 ## What exists now
 - Monorepo scaffold: `app/`, `services/api/`, `services/collector/`,
@@ -43,8 +45,10 @@ Next milestone: **Authentication and multi-tenancy** (KUB-9 OIDC/RBAC, KUB-10 au
   tests) done; connection identity enforced fail-closed in
   `tenanttx.WithTx` (KUB-44, PR #20: restricted `kubeservice_app`
   session required, superuser/BYPASSRLS pools rejected before any
-  tenant work; lib/pq vendored); login not implemented, RBAC next
-  (KUB-42).
+  tenant work; lib/pq vendored); RBAC route enforcement done
+  (KUB-42, PR #22: `internal/authz.Require(permission)` over
+  verified claims, default-deny; `/api/v1/me` guarded,
+  `/healthz` public); login not implemented.
   `/healthz` is unauthenticated groundwork only.
 - Root docs: `AGENTS.md`, `MASTER_AGENT_PROMPT.md`, `SECURITY.md`,
   `README.md`, `.gitignore`, `.env.example`.
@@ -62,14 +66,14 @@ Completed:
   tenant context from verified claims (PR #18), KUB-44 restricted
   PostgreSQL connection identity enforcement in `tenanttx`
   (PR #20; vendored lib/pq v1.10.9; env-only DB credentials
-  in compose).
+  in compose), KUB-42 centralized RBAC (`authz.Require`
+  permission middleware; PR #22).
 
 Not built yet:
 - Frontend application (Next.js/TS dashboard) — `app/` is scaffold only.
-- OIDC login flow (none implemented) + RBAC enforcement (KUB-42;
-  token verification, bearer middleware, tenant context, and
-  connection identity done; KUB-42 precondition met, not yet
-  started), audit wiring (KUB-10).
+- OIDC login flow (none implemented), audit wiring (KUB-10).
+  (Token verification, bearer middleware, tenant context,
+  connection identity, and RBAC enforcement are done.)
 - Real Kubernetes collector (read-only, KUB-11) — the collector binary
   is groundwork only and performs no cluster access.
 - The five functional product modules (multi-cluster health, drift
