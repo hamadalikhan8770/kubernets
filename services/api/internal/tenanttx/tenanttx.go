@@ -20,7 +20,7 @@
 // cosmetically downgraded with SET LOCAL ROLE (RESET ROLE
 // restores the privileged session user). Both tenant GUCs are
 // set transaction-locally on every transaction; provider-wide
-// sessions explicitly clear app.customer_id to '' so no
+// sessions explicitly clear app.customer_id to ” so no
 // session-level residue can narrow or widen scope.
 //
 // Identity mapping (recorded decision): the IdP-signed claims
@@ -203,7 +203,7 @@ func tenantFromClaims(claims *auth.Claims) (tenantContext, error) {
 // rollback and cannot leak to the next user of a pooled
 // connection. Both GUCs are always set explicitly: for
 // provider-wide sessions tc.customerID is "" and set_config
-// stores '', which app_current_customer() NULLIFs to NULL. This
+// stores ”, which app_current_customer() NULLIFs to NULL. This
 // overrides any pre-existing session-level app.customer_id for
 // the duration of the transaction instead of trusting it.
 func (tc tenantContext) apply(ctx context.Context, tx *sql.Tx) error {

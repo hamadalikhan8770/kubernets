@@ -740,7 +740,7 @@ func TestIntegrationDifferentRoleRejected(t *testing.T) {
 func TestIntegrationProviderScopeWithPreseededSessionGUC(t *testing.T) {
 	// A session-level app.customer_id left on a pooled connection
 	// must not narrow a provider-wide transaction: WithTx sets
-	// the customer GUC transaction-locally to '' on every tx.
+	// the customer GUC transaction-locally to ” on every tx.
 	_, app, _ := itSetup(t)
 	app.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

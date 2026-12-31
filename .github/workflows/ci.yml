@@ -75,9 +75,7 @@ jobs:
           if [ -n "$files" ]; then
             echo "Files needing gofmt:"; echo "$files"
             echo "$files" | while IFS= read -r f; do echo "::error file=$f::needs gofmt"; done
-            difftext=$(gofmt -d $files | sed -n l | head -80 | tr '\n' '|')
-            echo "GOFMTDIFF $difftext"
-            echo "::error file=services/api/internal/tenanttx/tenanttx.go::GOFMTDIFF $difftext"
+            gofmt -d $files
             exit 1
           fi
       - name: Run govulncheck if a Go module exists
