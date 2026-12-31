@@ -25,7 +25,8 @@ Next milestone: **Authentication and multi-tenancy** (KUB-9 OIDC/RBAC, KUB-10 au
 | KUB-37 | KUB-8 follow-up: audit test correctness, audit FK, customer RLS writes | Done — PR #6 merged (6e6a166); run 53022861536 all 7 jobs pass (migrations 000001-000004 on empty PG16, isolation tests, rollback/reapply). Follow-ups: KUB-38, KUB-39 |
 | KUB-38 | KUB-37 follow-up: viewer SET ROLE, audit trigger id, audit visibility | Done — PR #8 merged (see wrap-up); run 53024455905 all 7 jobs pass (migrations 000001-000007 on empty PG16, isolation + non-superuser session tests, rollback/reapply). Next: KUB-9 OIDC + RBAC using verified DB roles. Follow-up: KUB-39 |
 | KUB-39 | KUB-38 follow-up: audit actor-null loophole (RESTRICT + strict trigger), PROJECT_STATE consistency | Done — PR #10 merged (see wrap-up); run 53025392194 all 7 jobs pass (migrations 000001-000008 on empty PG16, isolation suite, rollback/reapply); independent review pass completed pre-merge with no blocking defects. Next: KUB-9 OIDC + RBAC as small separately-tested tasks |
-| KUB-9 | OIDC auth + RBAC enforcement | In Progress — sub-issues: KUB-41 verification (done), KUB-40 middleware (done incl. duplicate-header follow-up, PR #16), KUB-43 tenant context (done, PR #18), KUB-42 RBAC (next) |
+| KUB-44 | Enforce restricted PostgreSQL connection identity in tenanttx | Done — PR #20 merged (8e42b25); run 53034753569 all 8 jobs pass (vet/test/-race/gofmt/govulncheck, real-PG16 integration incl. restricted/superuser/BYPASSRLS/other-role connection tests, migrations+isolation, docker build, helm, npm audit, gitleaks, structure). `WithTx` fails closed unless session_user/current_user are exactly `kubeservice_app` (non-superuser, non-BYPASSRLS); both tenant GUCs always set transaction-locally (provider sessions clear customer to ''); lib/pq v1.10.9 vendored (no CI `go get`); compose now requires env-supplied admin + app-role passwords, no committed defaults |
+| KUB-9 | OIDC auth + RBAC enforcement | In Progress — sub-issues: KUB-41 verification (done), KUB-40 middleware (done incl. duplicate-header follow-up, PR #16), KUB-43 tenant context (done, PR #18), KUB-44 connection identity (done, PR #20), KUB-42 RBAC (next; precondition met, not started) |
 
 ## What exists now
 - Monorepo scaffold: `app/`, `services/api/`, `services/collector/`,
@@ -39,7 +40,11 @@ Next milestone: **Authentication and multi-tenancy** (KUB-9 OIDC/RBAC, KUB-10 au
   tenant context from verified claims (KUB-43, PR #18:
   `internal/tenanttx` transaction-local GUCs + viewer-role
   downgrade + membership check; real-PostgreSQL integration
-  tests) done; login not implemented, RBAC next (KUB-42).
+  tests) done; connection identity enforced fail-closed in
+  `tenanttx.WithTx` (KUB-44, PR #20: restricted `kubeservice_app`
+  session required, superuser/BYPASSRLS pools rejected before any
+  tenant work; lib/pq vendored); login not implemented, RBAC next
+  (KUB-42).
   `/healthz` is unauthenticated groundwork only.
 - Root docs: `AGENTS.md`, `MASTER_AGENT_PROMPT.md`, `SECURITY.md`,
   `README.md`, `.gitignore`, `.env.example`.
@@ -54,13 +59,17 @@ Completed:
   viewer role, SET ROLE membership, audit visibility, audit actor
   RESTRICT + strict append-only trigger), KUB-41 token
   verification, KUB-40 bearer middleware, KUB-43 PostgreSQL
-  tenant context from verified claims (PR #18).
+  tenant context from verified claims (PR #18), KUB-44 restricted
+  PostgreSQL connection identity enforcement in `tenanttx`
+  (PR #20; vendored lib/pq v1.10.9; env-only DB credentials
+  in compose).
 
 Not built yet:
 - Frontend application (Next.js/TS dashboard) — `app/` is scaffold only.
 - OIDC login flow (none implemented) + RBAC enforcement (KUB-42;
-  token verification, bearer middleware, and tenant context
-  done), audit wiring (KUB-10).
+  token verification, bearer middleware, tenant context, and
+  connection identity done; KUB-42 precondition met, not yet
+  started), audit wiring (KUB-10).
 - Real Kubernetes collector (read-only, KUB-11) — the collector binary
   is groundwork only and performs no cluster access.
 - The five functional product modules (multi-cluster health, drift
@@ -72,8 +81,8 @@ Not built yet:
 ```bash
 ./scripts/check-structure.sh        # run after any structure change
 # DB (needs local Postgres; see db/README.md):
-for f in db/migrations/*.up.sql; do psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"; done
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
+for f in db/migrations/*.up.sql; do psql "$DATABASE_URL_ADMIN" -v ON_ERROR_STOP=1 -f "$f"; done
+psql "$DATABASE_URL_ADMIN" -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
 cp .env.example .env                # local dev only, never commit .env
 git status                          # check before committing
 ```
