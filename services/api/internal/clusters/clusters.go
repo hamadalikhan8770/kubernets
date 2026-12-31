@@ -3,8 +3,9 @@
 // read-only list of clusters.
 //
 // Security posture (unchanged from the KUB-43–KUB-47
-// foundations): the handler runs its single fixed, parameterized
-// SELECT inside tenanttx.WithTxReadOnly using only the verified
+// foundations): the handler runs its single fixed static
+// SELECT (no bind parameters, no request-controlled
+// interpolation) inside tenanttx.WithTxReadOnly using only the verified
 // claims from the request context. Tenant scope is therefore
 // decided by the tenanttx transaction-local GUCs plus forced
 // PostgreSQL row-level security — provider roles see their whole
@@ -17,9 +18,9 @@
 // docs/security-tenant-context-evaluation.md): custom GUCs are
 // not an unforgeable boundary against arbitrary SQL executing
 // as the shared kubeservice_app role. This package stays inside
-// the boundary with trusted, fixed, parameterized, read-only
-// SQL; it does not claim SQL-injection resistance beyond that
-// parameterization discipline.
+// the boundary with trusted, fixed, static, read-only SQL
+// (no interpolation); it does not claim SQL-injection
+// resistance beyond that discipline.
 //
 // Mounting (done in cmd/server): the handler must sit behind
 // auth.Middleware (authentication) and authz.Require (the
@@ -81,7 +82,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // List handles GET /api/v1/clusters: the caller's tenant-scoped
 // clusters as JSON. Mount it behind auth.Middleware and
 // authz.Require(authz.PermissionReportsRead); register it with
-// the GET method pattern so other methods answer 405.
+// the GET method pattern so unsupported methods answer 405
+// (Go's GET pattern also matches HEAD).
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	claims, ok := auth.ClaimsFromContext(r.Context())
 	if !ok {

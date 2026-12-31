@@ -29,14 +29,19 @@ tenant-scoped read-only cluster listing).
   in deterministic order (name, then id); `kube_version`/`region`
   are `null` when unset, and an empty tenant yields
   `{"clusters":[]}`. Provider roles see their whole provider;
-  `customer_viewer` sees only its own customer's clusters.
-  Non-GET methods answer 405. Unauthenticated → generic 401;
+  `customer_viewer` sees only its own customer's clusters. The
+  handler reads existing cluster records from PostgreSQL; it
+  does not connect to Kubernetes itself. Go's `GET` route
+  pattern also matches `HEAD`; all other unsupported methods
+  answer 405. Unauthenticated → generic 401;
   unknown role → generic 403; valid token with no provisioned
   user row → generic 500 (fail-closed, no data leaked); no
   `DATABASE_URL` configured → generic 503 while `/healthz` and
-  `/api/v1/me` keep working. All SQL is one fixed parameterized
-  statement inside a read-only tenant transaction — see the
-  tenant-context limitation below before relying on it.
+  `/api/v1/me` keep working. The handler issues one fixed
+  static `SELECT` — no bind parameters and no
+  request-controlled SQL interpolation — inside a read-only
+  tenant transaction; see the tenant-context limitation below
+  before relying on it.
 
 ## Authentication (KUB-41 verification + KUB-40 middleware)
 
@@ -133,8 +138,10 @@ transaction scoped to the verified caller:
   transient tampering restored before commit — proven on
   PostgreSQL 16 — and spoofed reads are never prevented; see
   `docs/security-tenant-context-evaluation.md` §3.5. Handler SQL
-  must stay parameterized (no string-built SQL, no multi-statement
-  strings).
+  must use bind parameters for any values (no string-built SQL,
+  no multi-statement strings); the clusters handler's single
+  SELECT needs no values, so it is a fixed static statement
+  with no interpolation.
 - Use `WithTxReadOnly` for read-only handlers: it begins a
   read-only transaction, so the database rejects writes even
   under a spoofed GUC.
@@ -155,11 +162,16 @@ for auth to be enabled; optional `OIDC_JWKS_URL`,
 is not configured, the server still starts, `/healthz` works, and
 protected routes fail closed with 401.
 
-Not yet implemented: login/token issuance, DB-backed HTTP routes
-(the `internal/tenanttx` helper above is the entry point; the
-server binary does not open a database yet), product routes
-using the `reports.read` / `provider.administer` / `data.write`
-permissions, and the product modules. No cluster access yet.
+Not yet implemented: login/token issuance (tokens are verified,
+but there is no login flow), product routes using the
+`provider.administer` / `data.write` permissions, cluster write
+endpoints, and the remaining product modules.
+`GET /api/v1/clusters` is the first database-backed route: the
+server opens a PostgreSQL pool from `DATABASE_URL` and the
+handler reads existing cluster records through
+`internal/tenanttx`. No cluster access yet: nothing here
+connects to Kubernetes itself (the collector-to-cluster
+connection is not implemented).
 
 ## Develop / test
 
@@ -190,7 +202,8 @@ append-only behaviour, and concurrent isolation. The clusters
 suite additionally drives real signed tokens through the full
 JWT + RBAC + handler chain to prove provider-wide visibility,
 customer-viewer confinement, cross-tenant isolation, rejected
-non-GET methods, and fail-closed identity mismatch. The
+unsupported methods (405), and fail-closed identity mismatch.
+The
 `github.com/lib/pq` driver (v1.10.9) is **vendored** (pinned in
 `go.mod`, packages under `vendor/`), so builds and tests are
 hermetic — no network fetch is needed. To update it, run

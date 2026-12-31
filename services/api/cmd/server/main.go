@@ -120,7 +120,8 @@ func newHandler(verifier *auth.Verifier, db *sql.DB) http.Handler {
 	// First database-backed route (KUB-49 Phase 1): JWT auth,
 	// then reports.read authorization, then a tenant-scoped
 	// read-only listing via tenanttx + forced RLS. Registered
-	// as GET-only, so every other method answers 405.
+	// with the GET method pattern (which also matches HEAD),
+	// so unsupported methods answer 405.
 	protected.Handle("GET /api/v1/clusters", authz.Require(authz.PermissionReportsRead)(clusters.NewHandler(db)))
 	mux.Handle("/", auth.Middleware(verifier)(protected))
 	return mux
