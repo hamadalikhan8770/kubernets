@@ -41,13 +41,31 @@ jobs:
           go-version: '1.26.x'
       - name: Go vet
         if: hashFiles('go.mod') != ''
-        run: go vet ./...
+        run: |
+          set +e
+          go vet ./... > /tmp/govet.log 2>&1
+          code=$?
+          cat /tmp/govet.log
+          grep -E '\.go:[0-9]+:' /tmp/govet.log | while IFS= read -r line; do echo "::error::$line"; done
+          exit "$code"
       - name: Go tests
         if: hashFiles('go.mod') != ''
-        run: go test ./...
+        run: |
+          set +e
+          go test ./... > /tmp/gotest.log 2>&1
+          code=$?
+          cat /tmp/gotest.log
+          grep -E '(_test)?\.go:[0-9]+:|--- FAIL' /tmp/gotest.log | while IFS= read -r line; do echo "::error::$line"; done
+          exit "$code"
       - name: Go tests (race detector)
         if: hashFiles('go.mod') != ''
-        run: go test -race ./...
+        run: |
+          set +e
+          go test -race ./... > /tmp/gorace.log 2>&1
+          code=$?
+          cat /tmp/gorace.log
+          grep -E '(_test)?\.go:[0-9]+:|--- FAIL|WARNING: DATA RACE' /tmp/gorace.log | while IFS= read -r line; do echo "::error::$line"; done
+          exit "$code"
       - name: Gofmt check
         if: hashFiles('go.mod') != ''
         run: |
@@ -56,14 +74,23 @@ jobs:
           files=$(gofmt -l . | grep -v -e '^vendor/' -e '^\./vendor/' || true)
           if [ -n "$files" ]; then
             echo "Files needing gofmt:"; echo "$files"
+            echo "$files" | while IFS= read -r f; do echo "::error file=$f::needs gofmt"; done
             gofmt -d $files
             exit 1
           fi
       - name: Run govulncheck if a Go module exists
         run: |
           if [ -f go.mod ]; then
-            go install golang.org/x/vuln/cmd/govulncheck@latest
-            "$(go env GOPATH)/bin/govulncheck" ./...
+            set +e
+            go install golang.org/x/vuln/cmd/govulncheck@latest > /tmp/govuln-install.log 2>&1
+            icode=$?
+            cat /tmp/govuln-install.log
+            if [ "$icode" -ne 0 ]; then exit "$icode"; fi
+            "$(go env GOPATH)/bin/govulncheck" ./... > /tmp/govuln.log 2>&1
+            code=$?
+            cat /tmp/govuln.log
+            grep -E 'GO-[0-9]{4}-[0-9]+' /tmp/govuln.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit "$code"
           else
             echo "SKIP: no go.mod yet (backend foundation issue will activate this job)."
           fi
