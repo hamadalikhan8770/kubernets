@@ -45,6 +45,15 @@ jobs:
       - name: Go tests
         if: hashFiles('go.mod') != ''
         run: go test ./...
+      - name: Gofmt check
+        if: hashFiles('go.mod') != ''
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            echo "Files needing gofmt:"; echo "$files"
+            gofmt -d .
+            exit 1
+          fi
       - name: Run govulncheck if a Go module exists
         run: |
           if [ -f go.mod ]; then
