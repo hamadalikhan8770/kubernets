@@ -34,11 +34,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Set up Go (from go.mod)
+        if: hashFiles('go.mod') != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - name: Run govulncheck if a Go module exists
         run: |
           if [ -f go.mod ]; then
             go install golang.org/x/vuln/cmd/govulncheck@latest
-            govulncheck ./...
+            "$(go env GOPATH)/bin/govulncheck" ./...
           else
             echo "SKIP: no go.mod yet (backend foundation issue will activate this job)."
           fi
