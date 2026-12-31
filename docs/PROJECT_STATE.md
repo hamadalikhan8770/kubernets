@@ -24,7 +24,7 @@ Next milestone: **Authentication and multi-tenancy** (KUB-9 OIDC/RBAC, KUB-10 au
 | KUB-8 | Provider/customer/user model + tenant-scoped schema | Done — PR #4 merged (ae56e15); CI run 53021202605 all jobs pass incl. DB migrations + tenant isolation (apply on empty PG16, RLS assertions, rollback+reapply). Post-merge review fixes tracked in KUB-37 |
 | KUB-37 | KUB-8 follow-up: audit test correctness, audit FK, customer RLS writes | Done — PR #6 merged (6e6a166); run 53022861536 all 7 jobs pass (migrations 000001-000004 on empty PG16, isolation tests, rollback/reapply). Follow-ups: KUB-38, KUB-39 |
 | KUB-38 | KUB-37 follow-up: viewer SET ROLE, audit trigger id, audit visibility | Done — PR #8 merged (see wrap-up); run 53024455905 all 7 jobs pass (migrations 000001-000007 on empty PG16, isolation + non-superuser session tests, rollback/reapply). Next: KUB-9 OIDC + RBAC using verified DB roles. Follow-up: KUB-39 |
-| KUB-39 | KUB-38 follow-up: audit actor-null loophole (RESTRICT + strict trigger), PROJECT_STATE consistency | In Progress — PR #10 (Finding 1 migration 000008 CI-green; Finding 2 docs landing; independent review pending) |
+| KUB-39 | KUB-38 follow-up: audit actor-null loophole (RESTRICT + strict trigger), PROJECT_STATE consistency | Done — PR #10 merged (see wrap-up); run 53025392194 all 7 jobs pass (migrations 000001-000008 on empty PG16, isolation suite, rollback/reapply); independent review pass completed pre-merge with no blocking defects. Next: KUB-9 OIDC + RBAC as small separately-tested tasks |
 
 ## What exists now
 - Monorepo scaffold: `app/`, `services/api/`, `services/collector/`,
