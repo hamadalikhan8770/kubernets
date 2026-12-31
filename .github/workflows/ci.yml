@@ -51,10 +51,12 @@ jobs:
       - name: Gofmt check
         if: hashFiles('go.mod') != ''
         run: |
-          files=$(gofmt -l .)
+          # vendor/ holds pinned upstream code (lib/pq); like
+          # `go fmt ./...`, only this module's own code is gated.
+          files=$(gofmt -l . | grep -v -e '^vendor/' -e '^\./vendor/' || true)
           if [ -n "$files" ]; then
             echo "Files needing gofmt:"; echo "$files"
-            gofmt -d .
+            gofmt -d $files
             exit 1
           fi
       - name: Run govulncheck if a Go module exists
@@ -191,8 +193,6 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f db/migrations/000006_audit_trigger_id.up.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000007_audit_visibility.up.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000008_audit_actor_restrict.up.sql
-      - name: Fetch PostgreSQL driver (test-only dependency, pinned)
-        run: go get github.com/lib/pq@v1.10.9
       - name: Vet integration tests
         run: |
           set +e

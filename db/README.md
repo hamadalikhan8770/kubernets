@@ -35,21 +35,33 @@ PostgreSQL schema for KubeService Report. Entities follow the Notion
 
 ## Local usage
 
-Start PostgreSQL from the repo root, then apply as the DB owner
-(the compose user `kubeservice`):
+Start PostgreSQL from the repo root, then apply migrations as
+the ADMIN/bootstrap user (the compose superuser `kubeservice`).
+Admin credentials are for migrations/setup ONLY — never for the
+API runtime pool (superusers bypass RLS). Passwords come from
+your environment (see `.env.example`); compose also provisions
+the restricted runtime `kubeservice_app` LOGIN role via
+`deploy/docker/postgres-init-app-role.sh`:
 
 ```bash
 docker compose up -d postgres
-export DATABASE_URL='postgres://kubeservice:change-me-local-only@localhost:5432/kubeservice?sslmode=disable'
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000001_initial_schema.up.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000002_audit_actor_fk.up.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000003_customers_with_check.up.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000004_viewer_role.up.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000005_viewer_membership.up.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000006_audit_trigger_id.up.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000007_audit_visibility.up.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000008_audit_actor_restrict.up.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
+export DATABASE_URL_ADMIN="postgres://kubeservice:${POSTGRES_PASSWORD}@localhost:5432/kubeservice?sslmode=disable"
+```
+
+(The migration commands below use `$DATABASE_URL_ADMIN`.)
+Runtime/test connections use a separate restricted DSN, e.g.
+`postgres://kubeservice_app:${KUBESERVICE_APP_PASSWORD}@localhost:5432/kubeservice?sslmode=disable`
+— `tenanttx.WithTx` rejects any pool that is not exactly that
+restricted identity (KUB-44).
+psql "$DATABASE_URL_ADMIN" -v ON_ERROR_STOP=1 -f db/migrations/000001_initial_schema.up.sql
+psql "$DATABASE_URL_ADMIN" -v ON_ERROR_STOP=1 -f db/migrations/000002_audit_actor_fk.up.sql
+psql "$DATABASE_URL_ADMIN" -v ON_ERROR_STOP=1 -f db/migrations/000003_customers_with_check.up.sql
+psql "$DATABASE_URL_ADMIN" -v ON_ERROR_STOP=1 -f db/migrations/000004_viewer_role.up.sql
+psql "$DATABASE_URL_ADMIN" -v ON_ERROR_STOP=1 -f db/migrations/000005_viewer_membership.up.sql
+psql "$DATABASE_URL_ADMIN" -v ON_ERROR_STOP=1 -f db/migrations/000006_audit_trigger_id.up.sql
+psql "$DATABASE_URL_ADMIN" -v ON_ERROR_STOP=1 -f db/migrations/000007_audit_visibility.up.sql
+psql "$DATABASE_URL_ADMIN" -v ON_ERROR_STOP=1 -f db/migrations/000008_audit_actor_restrict.up.sql
+psql "$DATABASE_URL_ADMIN" -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
 # rollback: apply the .down.sql files in reverse order (000008 -> 000001)
 ```
 
@@ -61,17 +73,26 @@ rollback-and-reapply pass.
 
 - RLS is enabled and forced on all tenant tables; policies are
   **fail-closed** — with no tenant context, queries return 0 rows.
-- The backend must set, per request/transaction:
-  `SET LOCAL app.provider_id = '<uuid>'` and, for customer-scoped
-  sessions, `SET LOCAL app.customer_id = '<uuid>'`.
-- Runtime DB access uses the `kubeservice_app` role (created by the
-  migration, NOLOGIN in local dev; deployment provisions LOGIN).
-  `customer_viewer` sessions instead run as `kubeservice_viewer`
-  (SELECT-only grants, migration 000004) — KUB-9 middleware will
-  `SET LOCAL ROLE` by token role claim, so read-only is enforced by
-  database privileges, not only frontend/API checks. Role switching
-  is enabled by membership `GRANT ... WITH SET TRUE, INHERIT FALSE`
-  (migration 000005) and proven by a non-superuser session test.
+- The backend sets tenant context per transaction (KUB-43/44,
+  `tenanttx.WithTx`): `set_config('app.provider_id', '<uuid>', true)`
+  and always `set_config('app.customer_id', '<uuid or empty>', true)`
+  — provider-wide sessions store `''`, which policies NULLIF to
+  NULL. Settings are transaction-local only, never session-level.
+- Runtime DB access uses the restricted `kubeservice_app` role
+  (created NOLOGIN by migration 000001; LOGIN is provisioned by
+  deployment/compose with an environment-supplied password —
+  never committed). `WithTx` enforces this fail-closed: it
+  verifies `session_user`/`current_user` are exactly
+  `kubeservice_app` and the role is neither superuser nor
+  BYPASSRLS before any work (`ErrUntrustedConnection` otherwise),
+  so admin/migration credentials can never be used as the
+  application pool. `customer_viewer` sessions then run as
+  `kubeservice_viewer` (SELECT-only grants, migration 000004)
+  via per-transaction `SET LOCAL ROLE`, so read-only is enforced
+  by database privileges, not only frontend/API checks. Role
+  switching is enabled by membership
+  `GRANT ... WITH SET TRUE, INHERIT FALSE` (migration 000005)
+  and proven by non-superuser session tests.
 - Composite foreign keys `(customer_id, provider_id)` make
   cross-provider linkage impossible even for privileged writers.
 - `audit_log` is append-only: the app role has no UPDATE/DELETE

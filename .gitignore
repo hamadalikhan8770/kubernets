@@ -5,7 +5,15 @@ dist/
 build/
 out/
 target/
-vendor/
+# Go vendored deps: only github.com/lib/pq (PostgreSQL driver) is
+# vendored (reproducible offline builds); everything else ignored.
+vendor/*
+!vendor/github.com/
+vendor/github.com/*
+!vendor/github.com/lib/
+vendor/github.com/lib/*
+!vendor/github.com/lib/pq/
+!vendor/modules.txt
 *.test
 coverage/
 htmlcov/

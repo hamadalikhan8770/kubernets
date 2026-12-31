@@ -57,6 +57,14 @@ transaction scoped to the verified caller:
   commits unscoped.
 - `fn` must use only the provided `*sql.Tx`. Queries run without
   this helper see no rows (forced RLS is fail-closed).
+- The pool must connect as the restricted `kubeservice_app` role.
+  `WithTx` verifies `session_user`/`current_user` are exactly
+  `kubeservice_app` and that the role is neither superuser nor
+  BYPASSRLS before any tenant work, failing closed with
+  `ErrUntrustedConnection` otherwise (KUB-44) — admin/migration
+  credentials must never be used as the runtime pool. Both
+  tenant GUCs are set transaction-locally on every transaction
+  (provider sessions explicitly clear `app.customer_id`).
 
 Configuration via env: `OIDC_ISSUER` and `OIDC_AUDIENCE` are required
 for auth to be enabled; optional `OIDC_JWKS_URL`,
@@ -94,8 +102,10 @@ connect as the genuine non-superuser `kubeservice_app` role and
 prove tenant isolation, viewer read-only downgrade, fail-closed
 identity handling, context clearing on pooled connections, audit
 append-only behaviour, and concurrent isolation. The
-`github.com/lib/pq` driver is a test-only dependency pinned by
-CI (`go get github.com/lib/pq@v1.10.9`); production DB wiring
-will add it to `go.mod`/`go.sum` deliberately. Without the
+`github.com/lib/pq` driver (v1.10.9) is **vendored** (pinned in
+`go.mod`, packages under `vendor/`), so builds and tests are
+hermetic — no network fetch is needed. To update it, run
+`go get github.com/lib/pq@v<version> && go mod tidy &&
+go mod vendor` with Go 1.26 and commit the result. Without the
 `integration` tag and env var these tests do not run (they skip
 explicitly when the env var is unset).

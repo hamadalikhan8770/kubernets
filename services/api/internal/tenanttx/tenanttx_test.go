@@ -42,6 +42,12 @@ type fakeRecorder struct {
 	membershipProviderID string
 	membershipCustomerID *string
 	membershipRole       string
+	identitySessionUser  string
+	identityCurrentUser  string
+	identitySuper        bool
+	identityBypassRLS    bool
+	identityMissing      bool
+	identityErr          error
 }
 
 var fakeRec = &fakeRecorder{}
@@ -64,6 +70,12 @@ func (r *fakeRecorder) reset() {
 	r.membershipProviderID = ""
 	r.membershipCustomerID = nil
 	r.membershipRole = ""
+	r.identitySessionUser = ""
+	r.identityCurrentUser = ""
+	r.identitySuper = false
+	r.identityBypassRLS = false
+	r.identityMissing = false
+	r.identityErr = nil
 }
 
 func (r *fakeRecorder) snapshot() []fakeEvent {
@@ -147,33 +159,61 @@ func (s *fakeStmt) Exec(args []driver.Value) (driver.Result, error) {
 
 func (s *fakeStmt) Query(args []driver.Value) (driver.Rows, error) {
 	fakeRec.record("query", s.conn.id, s.query, argStrings(args))
-	return &fakeRows{found: fakeRec.membershipFound, providerID: fakeRec.membershipProviderID, customerID: fakeRec.membershipCustomerID, role: fakeRec.membershipRole}, nil
+	if strings.Contains(s.query, "session_user") {
+		if fakeRec.identityErr != nil {
+			return nil, fakeRec.identityErr
+		}
+		return fakeRec.identityRows(), nil
+	}
+	rows := &fakeRows{cols: []string{"provider_id", "customer_id", "role"}}
+	if fakeRec.membershipFound {
+		var cust driver.Value
+		if fakeRec.membershipCustomerID != nil {
+			cust = *fakeRec.membershipCustomerID
+		}
+		rows.rows = [][]driver.Value{{fakeRec.membershipProviderID, cust, fakeRec.membershipRole}}
+	}
+	return rows, nil
+}
+
+// identityRows builds the verifyAppConnection result from the
+// identity knobs. Empty sessionUser defaults to kubeservice_app;
+// empty currentUser defaults to the session user.
+func (r *fakeRecorder) identityRows() driver.Rows {
+	cols := []string{"session_user", "current_user", "rolsuper", "rolbypassrls"}
+	if r.identityMissing {
+		return &fakeRows{cols: cols}
+	}
+	sessionUser := r.identitySessionUser
+	if sessionUser == "" {
+		sessionUser = "kubeservice_app"
+	}
+	currentUser := r.identityCurrentUser
+	if currentUser == "" {
+		currentUser = sessionUser
+	}
+	return &fakeRows{
+		cols: cols,
+		rows: [][]driver.Value{{sessionUser, currentUser, r.identitySuper, r.identityBypassRLS}},
+	}
 }
 
 type fakeRows struct {
-	found      bool
-	providerID string
-	customerID *string
-	role       string
-	done       bool
+	cols []string
+	rows [][]driver.Value
+	idx  int
 }
 
-func (r *fakeRows) Columns() []string { return []string{"provider_id", "customer_id", "role"} }
+func (r *fakeRows) Columns() []string { return r.cols }
 
 func (r *fakeRows) Close() error { return nil }
 
 func (r *fakeRows) Next(dest []driver.Value) error {
-	if !r.found || r.done {
+	if r.idx >= len(r.rows) {
 		return io.EOF
 	}
-	r.done = true
-	dest[0] = r.providerID
-	if r.customerID == nil {
-		dest[1] = nil
-	} else {
-		dest[1] = *r.customerID
-	}
-	dest[2] = r.role
+	copy(dest, r.rows[r.idx])
+	r.idx++
 	return nil
 }
 
@@ -310,7 +350,7 @@ func TestWithTxProviderHappyPath(t *testing.T) {
 	}
 
 	events := fakeRec.snapshot()
-	assertKinds(t, events, []string{"begin", "exec", "query", "exec", "commit"})
+	assertKinds(t, events, []string{"begin", "query", "exec", "exec", "query", "exec", "commit"})
 	assertTxLocalOnly(t, events)
 	assertSingleConn(t, events)
 
@@ -324,8 +364,18 @@ func TestWithTxProviderHappyPath(t *testing.T) {
 	if len(prov[0].args) != 1 || prov[0].args[0] != fakeProviderID {
 		t.Errorf("provider set_config args = %v, want [%s]", prov[0].args, fakeProviderID)
 	}
-	if got := findEvents(events, "exec", "app.customer_id"); len(got) != 0 {
-		t.Errorf("provider session must not set customer context, got %+v", got)
+	if identity := findEvents(events, "query", "session_user"); len(identity) != 1 {
+		t.Fatalf("identity check events = %d, want 1 (before any tenant setup)", len(identity))
+	}
+	custClear := findEvents(events, "exec", "set_config('app.customer_id'")
+	if len(custClear) != 1 {
+		t.Fatalf("provider customer set_config events = %d, want 1 (explicit clear)", len(custClear))
+	}
+	if custClear[0].sql != "SELECT set_config('app.customer_id', $1, true)" {
+		t.Errorf("customer set_config SQL = %q, want transaction-local form", custClear[0].sql)
+	}
+	if len(custClear[0].args) != 1 || custClear[0].args[0] != "" {
+		t.Errorf("provider customer args = %v, want [\"\"] (explicitly cleared, never left to session state)", custClear[0].args)
 	}
 	if got := findEvents(events, "exec", "SET LOCAL ROLE"); len(got) != 0 {
 		t.Errorf("provider session must not switch role, got %+v", got)
@@ -357,7 +407,7 @@ func TestWithTxViewerSetsCustomerAndRole(t *testing.T) {
 	}
 
 	events := fakeRec.snapshot()
-	assertKinds(t, events, []string{"begin", "exec", "exec", "exec", "query", "exec", "commit"})
+	assertKinds(t, events, []string{"begin", "query", "exec", "exec", "exec", "query", "exec", "commit"})
 	assertTxLocalOnly(t, events)
 	assertSingleConn(t, events)
 
@@ -599,7 +649,11 @@ func TestWithTxSequentialReuseReissuesContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first WithTx: %v", err)
 	}
-	firstConn := fakeRec.snapshot()[0].connID
+	firstEvents := fakeRec.snapshot()
+	firstConn := firstEvents[0].connID
+	if custClear := findEvents(firstEvents, "exec", "set_config('app.customer_id'"); len(custClear) != 1 || len(custClear[0].args) != 1 || custClear[0].args[0] != "" {
+		t.Errorf("first (provider) tx customer clear = %+v, want one set_config with empty arg", custClear)
+	}
 
 	fakeRec.reset()
 	cust := fakeCustomerID
@@ -687,5 +741,53 @@ func TestParseUUID(t *testing.T) {
 		if ok != tc.ok || (ok && got != tc.want) {
 			t.Errorf("parseUUID(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.ok)
 		}
+	}
+}
+
+func TestWithTxRejectsUntrustedConnection(t *testing.T) {
+	cases := []struct {
+		name    string
+		session string
+		current string
+		super   bool
+		bypass  bool
+		missing bool
+		qerr    error
+	}{
+		{"superuser connection", "", "", true, false, false, nil},
+		{"bypassrls connection", "", "", false, true, false, nil},
+		{"wrong session user", "postgres_super", "", false, false, false, nil},
+		{"session role switched to viewer", "", "kubeservice_viewer", false, false, false, nil},
+		{"identity row missing", "", "", false, false, true, nil},
+		{"identity query fails", "", "", false, false, false, errors.New("identity boom")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newFakeDB(t)
+			setMembership(true, fakeProviderID, nil, "provider_admin")
+			fakeRec.identitySessionUser = tc.session
+			fakeRec.identityCurrentUser = tc.current
+			fakeRec.identitySuper = tc.super
+			fakeRec.identityBypassRLS = tc.bypass
+			fakeRec.identityMissing = tc.missing
+			fakeRec.identityErr = tc.qerr
+			called := false
+			err := WithTx(context.Background(), db, fakeProviderClaims(), func(tx *sql.Tx) error {
+				called = true
+				return nil
+			})
+			if !errors.Is(err, ErrUntrustedConnection) {
+				t.Fatalf("error = %v, want ErrUntrustedConnection", err)
+			}
+			if called {
+				t.Error("work function called on untrusted connection")
+			}
+			if n := len(findEvents(fakeRec.snapshot(), "exec", "set_config")); n != 0 {
+				t.Errorf("tenant GUCs set despite untrusted connection: %d set_config execs", n)
+			}
+			if fakeRec.count("commit") != 0 || fakeRec.count("rollback") != 1 {
+				t.Errorf("commit=%d rollback=%d, want 0/1", fakeRec.count("commit"), fakeRec.count("rollback"))
+			}
+		})
 	}
 }

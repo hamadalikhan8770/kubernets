@@ -10,6 +10,19 @@
 // tenant's context into another tenant's transaction: commit or
 // rollback always discards it. Session-level SET is never used.
 //
+// The pool MUST connect as the restricted kubeservice_app role:
+// WithTx verifies session_user/current_user and the
+// non-superuser, non-BYPASSRLS flags before any tenant work and
+// fails closed otherwise (ErrUntrustedConnection). Superusers
+// and BYPASSRLS roles bypass RLS, so a privileged connection —
+// e.g. a pool mistakenly opened with migration/admin credentials
+// — must never be accepted as the application pool, even
+// cosmetically downgraded with SET LOCAL ROLE (RESET ROLE
+// restores the privileged session user). Both tenant GUCs are
+// set transaction-locally on every transaction; provider-wide
+// sessions explicitly clear app.customer_id to '' so no
+// session-level residue can narrow or widen scope.
+//
 // Identity mapping (recorded decision): the IdP-signed claims
 // (provider_id, customer_id, role) are authoritative after
 // verification — that is the documented KUB-9 design ("token
@@ -41,9 +54,15 @@ import (
 
 // Fail-closed sentinel errors returned before any work runs.
 var (
-	ErrInvalidClaims    = errors.New("tenanttx: invalid or missing verified claims")
-	ErrIdentityMismatch = errors.New("tenanttx: verified identity does not match provisioned user")
+	ErrInvalidClaims       = errors.New("tenanttx: invalid or missing verified claims")
+	ErrIdentityMismatch    = errors.New("tenanttx: verified identity does not match provisioned user")
+	ErrUntrustedConnection = errors.New("tenanttx: pool connection is not the restricted kubeservice_app role")
 )
+
+// appRole is the only database role accepted for the application
+// pool (created NOLOGIN by migration 000001; LOGIN is provisioned
+// by deployment/local tooling with a non-committed password).
+const appRole = "kubeservice_app"
 
 // Verified claim roles recognised here (mirrors the users.role
 // CHECK constraint in migration 000001).
@@ -64,11 +83,12 @@ type tenantContext struct {
 }
 
 // WithTx runs fn inside one transaction scoped to the tenant in
-// claims. It establishes transaction-local provider/customer
-// context (and, for customer_viewer, downgrades to the
-// SELECT-only kubeservice_viewer role), verifies the provisioned
-// user row matches the claims, then invokes fn with the
-// transaction. Any failure — invalid claims, membership
+// claims. It first verifies the pool connection is the
+// restricted kubeservice_app identity (see verifyAppConnection),
+// establishes transaction-local provider/customer context (and,
+// for customer_viewer, downgrades to the SELECT-only
+// kubeservice_viewer role), verifies the provisioned user row
+// matches the claims, then invokes fn with the transaction. Any failure — invalid claims, membership
 // mismatch, setup or fn error, cancellation — rolls back
 // (the deferred rollback is a no-op after a successful commit)
 // and returns the error without committing. fn must use the
@@ -93,6 +113,9 @@ func WithTx(ctx context.Context, db *sql.DB, claims *auth.Claims, fn func(*sql.T
 	}
 	defer tx.Rollback()
 
+	if err := verifyAppConnection(ctx, tx); err != nil {
+		return err
+	}
 	if err := tc.apply(ctx, tx); err != nil {
 		return err
 	}
@@ -104,6 +127,35 @@ func WithTx(ctx context.Context, db *sql.DB, claims *auth.Claims, fn func(*sql.T
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("tenanttx: commit: %w", err)
+	}
+	return nil
+}
+
+// verifyAppConnection fails closed unless the transaction's
+// connection is the restricted application identity:
+// session_user and current_user are exactly kubeservice_app and
+// that role is neither a superuser nor BYPASSRLS. It runs first
+// in every transaction, before tenant GUCs are set and before
+// any application work, so a privileged pool (superuser or
+// BYPASSRLS — both bypass RLS) can never execute tenant work,
+// even if it cosmetically SETs ROLE mid-session: session_user
+// always reports the original login role, and RESET ROLE would
+// restore it. The customer_viewer downgrade to
+// kubeservice_viewer happens later, in apply(), only after this
+// baseline verification has passed.
+func verifyAppConnection(ctx context.Context, tx *sql.Tx) error {
+	var sessionUser, currentUser string
+	var isSuper, bypassRLS bool
+	row := tx.QueryRowContext(ctx, `SELECT session_user::text, current_user::text, (SELECT rolsuper FROM pg_roles WHERE rolname = session_user::text), (SELECT rolbypassrls FROM pg_roles WHERE rolname = session_user::text)`)
+	err := row.Scan(&sessionUser, &currentUser, &isSuper, &bypassRLS)
+	if err != nil {
+		return fmt.Errorf("%w: identity check: %w", ErrUntrustedConnection, err)
+	}
+	if sessionUser != appRole || currentUser != appRole {
+		return fmt.Errorf("%w: session_user=%q current_user=%q, want %q", ErrUntrustedConnection, sessionUser, currentUser, appRole)
+	}
+	if isSuper || bypassRLS {
+		return fmt.Errorf("%w: role %q is superuser=%v bypassrls=%v", ErrUntrustedConnection, sessionUser, isSuper, bypassRLS)
 	}
 	return nil
 }
@@ -149,15 +201,17 @@ func tenantFromClaims(claims *auth.Claims) (tenantContext, error) {
 // set_config argument (is_local=true) confines the settings to
 // the current transaction; they are discarded on commit or
 // rollback and cannot leak to the next user of a pooled
-// connection.
+// connection. Both GUCs are always set explicitly: for
+// provider-wide sessions tc.customerID is "" and set_config
+// stores '', which app_current_customer() NULLIFs to NULL. This
+// overrides any pre-existing session-level app.customer_id for
+// the duration of the transaction instead of trusting it.
 func (tc tenantContext) apply(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.provider_id', $1, true)`, tc.providerID); err != nil {
 		return fmt.Errorf("tenanttx: set provider context: %w", err)
 	}
-	if tc.customerID != "" {
-		if _, err := tx.ExecContext(ctx, `SELECT set_config('app.customer_id', $1, true)`, tc.customerID); err != nil {
-			return fmt.Errorf("tenanttx: set customer context: %w", err)
-		}
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.customer_id', $1, true)`, tc.customerID); err != nil {
+		return fmt.Errorf("tenanttx: set customer context: %w", err)
 	}
 	if tc.viewer {
 		// Downgrade to the SELECT-only viewer role for this

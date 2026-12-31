@@ -624,3 +624,153 @@ func TestIntegrationCancelledContextFailsClosed(t *testing.T) {
 		t.Error("work function called with cancelled context")
 	}
 }
+
+func TestIntegrationRestrictedAppConnectionAccepted(t *testing.T) {
+	_, app, _ := itSetup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	err := tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		var sessionUser, currentUser string
+		if err := tx.QueryRowContext(ctx, "SELECT session_user::text, current_user::text").Scan(&sessionUser, &currentUser); err != nil {
+			return err
+		}
+		if sessionUser != "kubeservice_app" || currentUser != "kubeservice_app" {
+			t.Errorf("session_user=%q current_user=%q, want kubeservice_app/kubeservice_app", sessionUser, currentUser)
+		}
+		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM clusters"); n != 2 {
+			t.Errorf("provider clusters visible = %d, want 2", n)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithTx restricted app connection: %v", err)
+	}
+}
+
+func TestIntegrationSuperuserConnectionRejected(t *testing.T) {
+	super, _, _ := itSetup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	// The hazard is real: a superuser session bypasses RLS and
+	// sees every tenant's rows on a raw query.
+	var all int
+	if err := super.QueryRowContext(ctx, "SELECT count(*) FROM clusters").Scan(&all); err != nil {
+		t.Fatalf("superuser raw count: %v", err)
+	}
+	if all != 3 {
+		t.Fatalf("superuser raw clusters = %d, want 3 (all tenants; proves RLS bypass)", all)
+	}
+
+	called := false
+	err := tenanttx.WithTx(ctx, super, itAdmin1Claims(), func(tx *sql.Tx) error {
+		called = true
+		return nil
+	})
+	if !errors.Is(err, tenanttx.ErrUntrustedConnection) {
+		t.Fatalf("WithTx(superuser) error = %v, want ErrUntrustedConnection", err)
+	}
+	if called {
+		t.Error("work function executed on superuser connection")
+	}
+}
+
+func TestIntegrationBypassRLSConnectionRejected(t *testing.T) {
+	super, app, _ := itSetup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	itExec(t, super, "ALTER ROLE kubeservice_app BYPASSRLS")
+	t.Cleanup(func() {
+		cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer ccancel()
+		_, _ = super.ExecContext(cctx, "ALTER ROLE kubeservice_app NOBYPASSRLS")
+	})
+
+	called := false
+	err := tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		called = true
+		return nil
+	})
+	if !errors.Is(err, tenanttx.ErrUntrustedConnection) {
+		t.Fatalf("WithTx(BYPASSRLS app) error = %v, want ErrUntrustedConnection", err)
+	}
+	if called {
+		t.Error("work function executed on BYPASSRLS connection")
+	}
+}
+
+func TestIntegrationDifferentRoleRejected(t *testing.T) {
+	super, _, _ := itSetup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	// itSetup already skipped unless TENANTTX_TEST_DATABASE_URL is
+	// set, so it is guaranteed non-empty here.
+	superDSN := os.Getenv("TENANTTX_TEST_DATABASE_URL")
+	itExec(t, super, "DROP ROLE IF EXISTS it_other_app")
+	itExec(t, super, "CREATE ROLE it_other_app LOGIN PASSWORD 'testonly'")
+	t.Cleanup(func() {
+		cctx, ccancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer ccancel()
+		_, _ = super.ExecContext(cctx, "DROP ROLE IF EXISTS it_other_app")
+	})
+
+	u, err := url.Parse(superDSN)
+	if err != nil {
+		t.Fatalf("parse superuser DSN: %v", err)
+	}
+	u.User = url.UserPassword("it_other_app", "testonly")
+	other := itOpen(t, u.String())
+
+	called := false
+	err = tenanttx.WithTx(ctx, other, itAdmin1Claims(), func(tx *sql.Tx) error {
+		called = true
+		return nil
+	})
+	if !errors.Is(err, tenanttx.ErrUntrustedConnection) {
+		t.Fatalf("WithTx(other role) error = %v, want ErrUntrustedConnection", err)
+	}
+	if called {
+		t.Error("work function executed on unexpected-role connection")
+	}
+}
+
+func TestIntegrationProviderScopeWithPreseededSessionGUC(t *testing.T) {
+	// A session-level app.customer_id left on a pooled connection
+	// must not narrow a provider-wide transaction: WithTx sets
+	// the customer GUC transaction-locally to '' on every tx.
+	_, app, _ := itSetup(t)
+	app.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	if _, err := app.ExecContext(ctx, "SELECT set_config('app.customer_id', $1, false)", itCustomer1a); err != nil {
+		t.Fatalf("preseed session-level app.customer_id: %v", err)
+	}
+	var poisoned sql.NullString
+	if err := app.QueryRowContext(ctx, "SELECT app_current_customer()").Scan(&poisoned); err != nil {
+		t.Fatalf("read preseeded session GUC: %v", err)
+	}
+	if !poisoned.Valid || !strings.EqualFold(poisoned.String, itCustomer1a) {
+		t.Fatalf("preseeded session customer = %q (valid=%v), want %s (test setup broken)", poisoned.String, poisoned.Valid, itCustomer1a)
+	}
+
+	err := tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		var inTx sql.NullString
+		if err := tx.QueryRowContext(ctx, "SELECT app_current_customer()").Scan(&inTx); err != nil {
+			return err
+		}
+		if inTx.Valid {
+			t.Errorf("in-transaction app_current_customer() = %q, want NULL (provider-wide)", inTx.String)
+		}
+		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM clusters"); n != 2 {
+			t.Errorf("provider clusters visible with preseeded session GUC = %d, want 2 (both own customers)", n)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithTx provider with preseeded session GUC: %v", err)
+	}
+}
