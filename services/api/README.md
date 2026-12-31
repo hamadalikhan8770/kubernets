@@ -2,7 +2,8 @@
 
 Go HTTP API for KubeService Report. Structure: `cmd/server/`
 (entrypoint + routing), `internal/auth/` (OIDC token verification
-and bearer authentication middleware), `internal/tenanttx/`
+and bearer authentication middleware), `internal/authz/`
+(centralized role-based authorization), `internal/tenanttx/`
 (PostgreSQL tenant-context transactions from verified claims).
 
 ## Endpoints
@@ -10,9 +11,13 @@ and bearer authentication middleware), `internal/tenanttx/`
 - `GET /healthz` — public infrastructure health (no auth; for
   probes). Returns `{"status":"ok","service":"kubeservice-api","stage":"groundwork"}`.
 - `GET /api/v1/me` — protected. Requires a valid OIDC bearer token
-  and echoes the verified caller's identity claims (`subject`,
-  `provider_id`, `customer_id`, `role`). Minimal protected surface
-  until real resources land.
+  whose verified role is one of the three known roles
+  (`provider_admin`, `provider_operator`, `customer_viewer`;
+  guarded by `authz.Require(authz.PermissionMeRead)`) and echoes
+  the verified caller's identity claims (`subject`, `provider_id`,
+  `customer_id`, `role`). A valid token with an unknown role gets
+  a generic 403. Minimal protected surface until real resources
+  land.
 
 ## Authentication (KUB-41 verification + KUB-40 middleware)
 
@@ -32,6 +37,52 @@ and bearer authentication middleware), `internal/tenanttx/`
 - Handlers retrieve identity via `auth.ClaimsFromContext`
   (defensive copy; `ok=false` when unauthenticated — fail closed,
   never fall back to client-supplied identity values).
+
+## Authorization (KUB-42)
+
+`internal/authz` is the single authorization layer. Middleware
+order is fixed: authentication first (KUB-40 `auth.Middleware`
+verifies the bearer token and stores claims), then authorization
+(`authz.Require(permission)` checks the verified claims). Routes
+declare a permission; handlers never compare role strings.
+
+- Identity is read only through `auth.ClaimsFromContext` —
+  headers, query parameters and bodies are never consulted, so
+  client-supplied role/identity values cannot escalate access.
+- Missing/invalid authentication → generic `401` (auth layer;
+  `Require` also fails closed with 401 if claims are absent).
+  Authenticated but unauthorized (unknown role, or role lacking
+  the permission) → generic `403` with body
+  `{"error":"forbidden"}` — no role or permission names leak.
+- Default deny: unknown roles have no permissions and unknown
+  permissions are denied for every role. Role matching is exact.
+- The check is method-agnostic and depends only on the verified
+  claims, so it cannot be skipped by varying the request shape.
+
+Permission matrix (least-privilege; grounded in the KUB-2
+personas — see the `authz` package documentation for the basis
+of each row):
+
+| Permission | provider_admin | provider_operator | customer_viewer |
+|---|---|---|---|
+| `me.read` | ✓ | ✓ | ✓ |
+| `reports.read` | ✓ | ✓ | ✓ (own tenant only) |
+| `provider.administer` | ✓ | ✗ | ✗ |
+| `data.write` | ✗ | ✓ | ✗ |
+
+`data.write` is a recorded least-privilege **assumption** (not
+an approved product requirement): future remediation-tracking
+mutations are operator actions under separation of duties, and
+viewers stay read-only. No `reports.read` / `provider.administer`
+/ `data.write` routes exist yet — the permissions are defined
+and middleware-tested now so future handlers enforce them from
+day one; only `/api/v1/me` is guarded today (no placeholder
+endpoints). Permissions control *capability*; tenant *scope*
+(provider-wide vs own-customer) remains enforced by
+`tenanttx.WithTx` + RLS (KUB-43/44), and the database-level
+`kubeservice_viewer` role remains the viewer's read-only
+backstop. Database-backed handlers must use `tenanttx.WithTx`
+with the verified claims — never raw queries.
 
 ## PostgreSQL tenant context (KUB-43)
 
@@ -74,9 +125,9 @@ protected routes fail closed with 401.
 
 Not yet implemented: login/token issuance, DB-backed HTTP routes
 (the `internal/tenanttx` helper above is the entry point; the
-server binary does not open a database yet), RBAC route
-enforcement (KUB-42), and the product modules. No cluster access
-yet.
+server binary does not open a database yet), product routes
+using the `reports.read` / `provider.administer` / `data.write`
+permissions, and the product modules. No cluster access yet.
 
 ## Develop / test
 

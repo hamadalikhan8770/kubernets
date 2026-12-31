@@ -1,8 +1,10 @@
 // Command server is the KubeService Report API. /healthz is
 // public infrastructure health; every other route requires a
 // verified OIDC bearer token (KUB-40 middleware over the KUB-41
-// verifier). No database or cluster access yet — PostgreSQL
-// tenant context from verified claims lands in KUB-43.
+// verifier) and then a role-based permission check (KUB-42
+// authz.Require) before any handler runs. Database work, when
+// routes gain it, must go through internal/tenanttx (KUB-43,
+// hardened by KUB-44); this binary opens no database yet.
 package main
 
 import (
@@ -12,6 +14,7 @@ import (
 	"os"
 
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/auth"
+	"github.com/hamadalikhan8770/kubernets/services/api/internal/authz"
 )
 
 func main() {

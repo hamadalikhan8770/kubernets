@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/auth"
+	"github.com/hamadalikhan8770/kubernets/services/api/internal/authz"
 )
 
 // /healthz is infrastructure health for probes and must stay
@@ -105,6 +107,13 @@ func newHandlerFixture(t *testing.T) *handlerFixture {
 
 func (f *handlerFixture) token(t *testing.T) string {
 	t.Helper()
+	return f.tokenWithRole(t, "customer_viewer")
+}
+
+// tokenWithRole mints a validly signed token carrying the given
+// role claim, for exercising the authorization matrix end to end.
+func (f *handlerFixture) tokenWithRole(t *testing.T, role string) string {
+	t.Helper()
 	now := time.Now().Unix()
 	header := map[string]any{"alg": "RS256", "kid": "test-1", "typ": "JWT"}
 	claims := map[string]any{
@@ -116,7 +125,7 @@ func (f *handlerFixture) token(t *testing.T) string {
 		"nbf":         now - 60,
 		"provider_id": "provider-uuid-1",
 		"customer_id": "customer-uuid-1",
-		"role":        "customer_viewer",
+		"role":        role,
 	}
 	hb, err := json.Marshal(header)
 	if err != nil {
@@ -230,5 +239,191 @@ func TestMeIgnoresUnverifiedIdentityInput(t *testing.T) {
 	handler.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusUnauthorized {
 		t.Fatalf("decoy identity without token: status = %d, want 401", rec2.Code)
+	}
+}
+
+// serve issues req against handler and returns the recorder.
+func serve(handler http.Handler, req *http.Request) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+// TestMeAuthorizationMatrix proves the shipped /api/v1/me guard
+// end to end with real signed tokens: every known role may
+// read its own identity (me.read), while a validly authenticated
+// token carrying an unknown role is authenticated but not
+// authorized (403, never 401, never 200).
+func TestMeAuthorizationMatrix(t *testing.T) {
+	f := newHandlerFixture(t)
+	handler := newHandler(f.verifier)
+
+	for _, role := range []string{"provider_admin", "provider_operator", "customer_viewer"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		req.Header.Set("Authorization", "Bearer "+f.tokenWithRole(t, role))
+		rec := serve(handler, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("role %q: /api/v1/me status = %d, want 200 (body %q)", role, rec.Code, rec.Body.String())
+			continue
+		}
+		if body := decodeMe(t, rec); body["role"] != role {
+			t.Errorf("role %q: echoed role = %q, want the verified claim role", role, body["role"])
+		}
+	}
+
+	for _, role := range []string{"", "superadmin", "Provider_Admin", "provider-admin", "admin"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		req.Header.Set("Authorization", "Bearer "+f.tokenWithRole(t, role))
+		rec := serve(handler, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("unknown role %q: /api/v1/me status = %d, want 403", role, rec.Code)
+		}
+		if body := rec.Body.String(); body != "{\"error\":\"forbidden\"}\n" {
+			t.Errorf("unknown role %q: body = %q, want generic forbidden body", role, body)
+		}
+	}
+}
+
+// TestRequirePermissionChain exercises authz.Require directly
+// (inside the authentication middleware, as routes must mount
+// it) against an admin-only permission. No such route ships
+// yet; the chain is wired only in this test to prove the
+// middleware the future handlers will rely on. It covers:
+// admin allowed; operator and viewer denied with 403 (the
+// KUB-42 criterion: valid identity, insufficient permission —
+// 403, not 401); missing/garbage credentials at the auth layer
+// answering 401 before authorization is consulted (ordering);
+// escalation attempts through headers, query and body having
+// no effect; HTTP method variations not skipping the check;
+// and an unknown permission denying even provider_admin
+// (fail closed on misconfiguration).
+func TestRequirePermissionChain(t *testing.T) {
+	f := newHandlerFixture(t)
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	adminChain := auth.Middleware(f.verifier)(authz.Require(authz.PermissionProviderAdminister)(ok))
+
+	cases := []struct {
+		name  string
+		token string // empty = no Authorization header
+		want  int
+	}{
+		{"provider_admin allowed", f.tokenWithRole(t, "provider_admin"), http.StatusOK},
+		{"provider_operator denied", f.tokenWithRole(t, "provider_operator"), http.StatusForbidden},
+		{"customer_viewer denied", f.tokenWithRole(t, "customer_viewer"), http.StatusForbidden},
+		{"unknown role denied", f.tokenWithRole(t, "superadmin"), http.StatusForbidden},
+		{"no credentials", "", http.StatusUnauthorized},
+		{"garbage token", "not-a-token", http.StatusUnauthorized},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/admin-only", nil)
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		rec := serve(adminChain, req)
+		if rec.Code != tc.want {
+			t.Errorf("%s: status = %d, want %d (body %q)", tc.name, rec.Code, tc.want, rec.Body.String())
+		}
+		if tc.want == http.StatusForbidden {
+			// Generic body: no role or permission names leak.
+			if body := rec.Body.String(); body != "{\"error\":\"forbidden\"}\n" {
+				t.Errorf("%s: body = %q, want generic forbidden body", tc.name, body)
+			}
+		}
+	}
+
+	// Escalation attempts: a viewer token plus decoy identity
+	// input in headers, query string and JSON body must still
+	// be denied — authorization reads verified claims only.
+	body := strings.NewReader(`{"role":"provider_admin","provider_id":"evil-provider"}`)
+	req := httptest.NewRequest(http.MethodPost, "/admin-only?role=provider_admin&provider_id=evil-provider", body)
+	req.Header.Set("Authorization", "Bearer "+f.tokenWithRole(t, "customer_viewer"))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Role", "provider_admin")
+	req.Header.Set("X-Provider-Id", "evil-provider")
+	if rec := serve(adminChain, req); rec.Code != http.StatusForbidden {
+		t.Errorf("escalation attempt: status = %d, want 403 (body %q)", rec.Code, rec.Body.String())
+	}
+
+	// Method variations cannot skip the check: every method is
+	// denied for viewer/operator and allowed for admin.
+	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+	for _, method := range methods {
+		for role, want := range map[string]int{
+			"provider_admin":    http.StatusOK,
+			"provider_operator": http.StatusForbidden,
+			"customer_viewer":   http.StatusForbidden,
+		} {
+			req := httptest.NewRequest(method, "/admin-only", nil)
+			req.Header.Set("Authorization", "Bearer "+f.tokenWithRole(t, role))
+			if rec := serve(adminChain, req); rec.Code != want {
+				t.Errorf("%s role %q: status = %d, want %d", method, role, rec.Code, want)
+			}
+		}
+	}
+
+	// Unknown permission fails closed even for provider_admin.
+	bogusChain := auth.Middleware(f.verifier)(authz.Require(authz.Permission("bogus.permission"))(ok))
+	req = httptest.NewRequest(http.MethodGet, "/anything", nil)
+	req.Header.Set("Authorization", "Bearer "+f.tokenWithRole(t, "provider_admin"))
+	if rec := serve(bogusChain, req); rec.Code != http.StatusForbidden {
+		t.Errorf("unknown permission with admin token: status = %d, want 403 (fail closed)", rec.Code)
+	}
+}
+
+// TestConcurrentMixedRoleAuthorization proves concurrent
+// requests with different verified roles cannot share or leak
+// authorization state: each response reflects only its own
+// token's identity. Run under -race in CI.
+func TestConcurrentMixedRoleAuthorization(t *testing.T) {
+	f := newHandlerFixture(t)
+	handler := newHandler(f.verifier)
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	adminChain := auth.Middleware(f.verifier)(authz.Require(authz.PermissionProviderAdminister)(ok))
+
+	roles := []string{"provider_admin", "provider_operator", "customer_viewer"}
+	// Mint tokens on the test goroutine (t.Fatalf is not safe
+	// to call from worker goroutines); workers then exercise
+	// only concurrent verification and authorization.
+	tokens := make(map[string]string, len(roles))
+	for _, role := range roles {
+		tokens[role] = f.tokenWithRole(t, role)
+	}
+	const workers = 30
+	errs := make(chan string, workers*3)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			role := roles[n%len(roles)]
+			token := tokens[role]
+
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			if rec := serve(handler, req); rec.Code != http.StatusOK {
+				errs <- "worker " + role + ": /api/v1/me status " + rec.Body.String()
+				return
+			}
+
+			want := http.StatusForbidden
+			if role == "provider_admin" {
+				want = http.StatusOK
+			}
+			req2 := httptest.NewRequest(http.MethodGet, "/admin-only", nil)
+			req2.Header.Set("Authorization", "Bearer "+token)
+			if rec := serve(adminChain, req2); rec.Code != want {
+				errs <- "worker " + role + ": admin chain status mismatch"
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for msg := range errs {
+		t.Error(msg)
 	}
 }
