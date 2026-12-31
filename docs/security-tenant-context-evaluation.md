@@ -274,7 +274,14 @@ both necessary and, for actor 2, sufficient in combination with review.
    untrusted SQL, or compliance demands injection-resistant isolation).
 4. **CI hardening (separate, KUB-46):** make the two PostgreSQL jobs
    required checks on protected `main` so isolation regressions block
-   merges.
+   merges. *(Status 2026-12-31: audited under KUB-46 — both jobs
+   verified executing against PostgreSQL 16 on every run with no
+   conditional skips; registering them as required checks is blocked
+   on a repo-owner action because the agent GitHub token lacks
+   branch-protection administration (403 on all protection APIs).
+   Exact owner steps recorded in `docs/PROJECT_STATE.md`, KUB-46 row;
+   KUB-46 is not complete until GitHub confirms both contexts as
+   required on protected `main`.)*
 
 ## 7. Acceptability verdicts and pre-launch gate
 
