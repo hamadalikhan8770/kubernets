@@ -154,3 +154,48 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f db/migrations/000007_audit_visibility.up.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000008_audit_actor_restrict.up.sql
           psql -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
+
+  go-integration:
+    name: Go integration tests (PostgreSQL tenant context)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kubeservice_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d kubeservice_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Go (latest 1.26 patch)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+      - name: Apply migrations
+        env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: postgres
+          PGPASSWORD: postgres
+          PGDATABASE: kubeservice_test
+        run: |
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000001_initial_schema.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000002_audit_actor_fk.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000003_customers_with_check.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000004_viewer_role.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000005_viewer_membership.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000006_audit_trigger_id.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000007_audit_visibility.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000008_audit_actor_restrict.up.sql
+      - name: Fetch PostgreSQL driver (test-only dependency, pinned)
+        run: go get github.com/lib/pq@v1.10.9
+      - name: Vet integration tests
+        run: go vet -tags=integration ./services/api/internal/tenanttx/...
+      - name: Run tenant-context integration tests (real PostgreSQL 16)
+        env:
+          TENANTTX_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/kubeservice_test?sslmode=disable
+        run: go test -race -tags=integration -count=1 -v ./services/api/internal/tenanttx/...

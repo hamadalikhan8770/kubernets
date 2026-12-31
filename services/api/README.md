@@ -2,7 +2,8 @@
 
 Go HTTP API for KubeService Report. Structure: `cmd/server/`
 (entrypoint + routing), `internal/auth/` (OIDC token verification
-and bearer authentication middleware).
+and bearer authentication middleware), `internal/tenanttx/`
+(PostgreSQL tenant-context transactions from verified claims).
 
 ## Endpoints
 
@@ -32,15 +33,41 @@ and bearer authentication middleware).
   (defensive copy; `ok=false` when unauthenticated — fail closed,
   never fall back to client-supplied identity values).
 
+## PostgreSQL tenant context (KUB-43)
+
+`internal/tenanttx.WithTx` runs database work inside a single
+transaction scoped to the verified caller:
+
+- Identity comes only from `auth.Claims` produced by verification
+  (`tenanttx.WithTx(ctx, db, claims, fn)`); request parameters and
+  headers are never consulted for tenant selection.
+- Identity mapping (documented decision): the verified
+  `provider_id` / `customer_id` / `role` claims are authoritative,
+  and the helper also requires a provisioned `users` row for
+  `(provider_id, oidc_subject = sub)` whose role (and, for
+  viewers, customer) matches the claims — missing/mismatched rows
+  fail closed. Provider roles are provider-wide; `customer_viewer`
+  requires both UUIDs.
+- Context is transaction-local only (`set_config('app.provider_id',
+  ..., true)` / `app.customer_id`, plus `SET LOCAL ROLE
+  kubeservice_viewer` for viewers) — never session-level — so
+  pooled connections cannot leak one tenant's context into another
+  tenant's transaction. Any failure (invalid claims, membership
+  mismatch, setup/work error, cancellation) rolls back; nothing
+  commits unscoped.
+- `fn` must use only the provided `*sql.Tx`. Queries run without
+  this helper see no rows (forced RLS is fail-closed).
+
 Configuration via env: `OIDC_ISSUER` and `OIDC_AUDIENCE` are required
 for auth to be enabled; optional `OIDC_JWKS_URL`,
 `OIDC_ALLOWED_ALGS`, `OIDC_CLOCK_SKEW` — see `.env.example`. If OIDC
 is not configured, the server still starts, `/healthz` works, and
 protected routes fail closed with 401.
 
-Not yet implemented: login/token issuance, PostgreSQL tenant
-context from verified claims (KUB-43), RBAC route enforcement
-(KUB-42), and the product modules. No database or cluster access
+Not yet implemented: login/token issuance, DB-backed HTTP routes
+(the `internal/tenanttx` helper above is the entry point; the
+server binary does not open a database yet), RBAC route
+enforcement (KUB-42), and the product modules. No cluster access
 yet.
 
 ## Develop / test
@@ -52,3 +79,23 @@ Requires Go 1.26 (see `go.mod`). CI runs gofmt check, `go vet`,
 go test ./services/api/...
 go run ./services/api/cmd/server   # set OIDC_* env for protected routes
 ```
+
+PostgreSQL integration tests for `internal/tenanttx` run against
+a real PostgreSQL 16 with migrations 000001-000008 applied (see
+`db/README.md`):
+
+```bash
+TENANTTX_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/kubeservice_test?sslmode=disable \
+  go test -tags=integration ./services/api/internal/tenanttx/...
+```
+
+The superuser URL is used only for setup/seeding; the tests
+connect as the genuine non-superuser `kubeservice_app` role and
+prove tenant isolation, viewer read-only downgrade, fail-closed
+identity handling, context clearing on pooled connections, audit
+append-only behaviour, and concurrent isolation. The
+`github.com/lib/pq` driver is a test-only dependency pinned by
+CI (`go get github.com/lib/pq@v1.10.9`); production DB wiring
+will add it to `go.mod`/`go.sum` deliberately. Without the
+`integration` tag and env var these tests do not run (they skip
+explicitly when the env var is unset).

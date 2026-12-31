@@ -1,0 +1,235 @@
+// Package tenanttx runs database work inside a PostgreSQL
+// transaction scoped to the tenant of a verified identity
+// (KUB-43, slice 3 of KUB-9).
+//
+// Identity enters only from auth.Claims produced by the KUB-41
+// verifier (via KUB-40 middleware) — never from request input.
+// Tenant context is established exclusively with
+// transaction-local settings (set_config(..., true) and
+// SET LOCAL ROLE), so a pooled connection can never carry one
+// tenant's context into another tenant's transaction: commit or
+// rollback always discards it. Session-level SET is never used.
+//
+// Identity mapping (recorded decision): the IdP-signed claims
+// (provider_id, customer_id, role) are authoritative after
+// verification — that is the documented KUB-9 design ("token
+// carries provider_id claim"). Inside the scoped transaction the
+// helper also verifies membership: the users row for
+// (provider_id, oidc_subject = verified sub) must exist and its
+// role (and, for customer_viewer, customer) must match the
+// claims; missing or mismatched rows fail closed with
+// ErrIdentityMismatch. Implications: the trust root is the IdP's
+// signing and claim minting (already the middleware trust
+// boundary); deleting or changing the DB user row takes effect
+// immediately, while claim changes take effect at token expiry;
+// provider scope bootstraps from the verified provider claim
+// because oidc_subject is unique only per provider. The users
+// table remains the lifecycle/audit record (audit actor
+// linkage), so identity must be provisioned there (with
+// oidc_subject set) for access to work.
+package tenanttx
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/hamadalikhan8770/kubernets/services/api/internal/auth"
+)
+
+// Fail-closed sentinel errors returned before any work runs.
+var (
+	ErrInvalidClaims    = errors.New("tenanttx: invalid or missing verified claims")
+	ErrIdentityMismatch = errors.New("tenanttx: verified identity does not match provisioned user")
+)
+
+// Verified claim roles recognised here (mirrors the users.role
+// CHECK constraint in migration 000001).
+const (
+	roleProviderAdmin    = "provider_admin"
+	roleProviderOperator = "provider_operator"
+	roleCustomerViewer   = "customer_viewer"
+)
+
+// tenantContext is the validated scoping derived from claims.
+// customerID is empty for provider-wide sessions.
+type tenantContext struct {
+	subject    string
+	providerID string
+	customerID string
+	role       string
+	viewer     bool
+}
+
+// WithTx runs fn inside one transaction scoped to the tenant in
+// claims. It establishes transaction-local provider/customer
+// context (and, for customer_viewer, downgrades to the
+// SELECT-only kubeservice_viewer role), verifies the provisioned
+// user row matches the claims, then invokes fn with the
+// transaction. Any failure — invalid claims, membership
+// mismatch, setup or fn error, cancellation — rolls back
+// (the deferred rollback is a no-op after a successful commit)
+// and returns the error without committing. fn must use the
+// provided *sql.Tx for ALL database work; using the *sql.DB
+// directly inside fn would bypass the tenant context. Identity
+// is taken only from claims (already verified upstream);
+// request parameters and headers are never read.
+func WithTx(ctx context.Context, db *sql.DB, claims *auth.Claims, fn func(*sql.Tx) error) error {
+	if db == nil {
+		return errors.New("tenanttx: nil *sql.DB")
+	}
+	if fn == nil {
+		return errors.New("tenanttx: nil work function")
+	}
+	tc, err := tenantFromClaims(claims)
+	if err != nil {
+		return err // fail closed before touching the database
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("tenanttx: begin: %w", err)
+	}
+	defer tx.Rollback()
+
+	if err := tc.apply(ctx, tx); err != nil {
+		return err
+	}
+	if err := tc.verifyMembership(ctx, tx); err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("tenanttx: commit: %w", err)
+	}
+	return nil
+}
+
+// tenantFromClaims validates verified claims into a tenant
+// context without touching the database. Provider roles get a
+// provider-wide context (any customer_id claim is ignored by
+// design); customer_viewer requires both UUIDs.
+func tenantFromClaims(claims *auth.Claims) (tenantContext, error) {
+	if claims == nil {
+		return tenantContext{}, fmt.Errorf("%w: nil claims", ErrInvalidClaims)
+	}
+	subject := strings.TrimSpace(claims.Subject)
+	if subject == "" {
+		return tenantContext{}, fmt.Errorf("%w: missing subject", ErrInvalidClaims)
+	}
+	providerID, ok := parseUUID(strings.TrimSpace(claims.ProviderID))
+	if !ok {
+		return tenantContext{}, fmt.Errorf("%w: provider_id is not a UUID", ErrInvalidClaims)
+	}
+	role := strings.TrimSpace(claims.Role)
+	switch role {
+	case roleProviderAdmin, roleProviderOperator:
+		return tenantContext{subject: subject, providerID: providerID, role: role}, nil
+	case roleCustomerViewer:
+		customerID, ok := parseUUID(strings.TrimSpace(claims.CustomerID))
+		if !ok {
+			return tenantContext{}, fmt.Errorf("%w: customer_id is not a UUID", ErrInvalidClaims)
+		}
+		return tenantContext{
+			subject:    subject,
+			providerID: providerID,
+			customerID: customerID,
+			role:       role,
+			viewer:     true,
+		}, nil
+	default:
+		return tenantContext{}, fmt.Errorf("%w: unsupported role %q", ErrInvalidClaims, claims.Role)
+	}
+}
+
+// apply establishes transaction-local tenant context. The third
+// set_config argument (is_local=true) confines the settings to
+// the current transaction; they are discarded on commit or
+// rollback and cannot leak to the next user of a pooled
+// connection.
+func (tc tenantContext) apply(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.provider_id', $1, true)`, tc.providerID); err != nil {
+		return fmt.Errorf("tenanttx: set provider context: %w", err)
+	}
+	if tc.customerID != "" {
+		if _, err := tx.ExecContext(ctx, `SELECT set_config('app.customer_id', $1, true)`, tc.customerID); err != nil {
+			return fmt.Errorf("tenanttx: set customer context: %w", err)
+		}
+	}
+	if tc.viewer {
+		// Downgrade to the SELECT-only viewer role for this
+		// transaction only (membership: migration 000005).
+		// Read-only is then enforced by database privileges,
+		// not only application checks.
+		if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE kubeservice_viewer`); err != nil {
+			return fmt.Errorf("tenanttx: set viewer role: %w", err)
+		}
+	}
+	return nil
+}
+
+// verifyMembership requires a provisioned users row for the
+// verified subject within the claimed provider whose role (and,
+// for viewers, customer) matches the claims. It runs inside the
+// scoped transaction, after any role downgrade, so RLS itself
+// scopes the lookup to the claimed tenant.
+func (tc tenantContext) verifyMembership(ctx context.Context, tx *sql.Tx) error {
+	var providerID string
+	var customerID sql.NullString
+	var role string
+	err := tx.QueryRowContext(ctx,
+		`SELECT provider_id, customer_id, role FROM users WHERE provider_id = $1 AND oidc_subject = $2`,
+		tc.providerID, tc.subject).Scan(&providerID, &customerID, &role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: no provisioned user for subject", ErrIdentityMismatch)
+	}
+	if err != nil {
+		return fmt.Errorf("tenanttx: membership lookup: %w", err)
+	}
+	rowProvider, ok := parseUUID(providerID)
+	if !ok || rowProvider != tc.providerID {
+		return fmt.Errorf("%w: provider mismatch", ErrIdentityMismatch)
+	}
+	if role != tc.role {
+		return fmt.Errorf("%w: role mismatch: claims %q, provisioned %q", ErrIdentityMismatch, tc.role, role)
+	}
+	if tc.viewer {
+		rowCustomer, ok := parseUUID(customerID.String)
+		if !customerID.Valid || !ok || rowCustomer != tc.customerID {
+			return fmt.Errorf("%w: customer mismatch", ErrIdentityMismatch)
+		}
+	}
+	return nil
+}
+
+// parseUUID reports whether s is a canonical 8-4-4-4-12
+// hyphenated UUID and returns it normalised to lowercase. (The
+// RLS policy helpers cast the GUCs to uuid; validating here turns
+// malformed claims into a clean fail-closed error before any
+// query runs.)
+func parseUUID(s string) (string, bool) {
+	if len(s) != 36 {
+		return "", false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return "", false
+			}
+		default:
+			if !isHexDigit(c) {
+				return "", false
+			}
+		}
+	}
+	return strings.ToLower(s), true
+}
+
+func isHexDigit(c byte) bool {
+	return ('0' <= c && c <= '9') || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F')
+}
