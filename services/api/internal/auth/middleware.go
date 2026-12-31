@@ -48,7 +48,13 @@ func Middleware(v *Verifier) func(http.Handler) http.Handler {
 				return
 			}
 			ctx := context.WithValue(r.Context(), claimsContextKey{}, claims)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			req := r.WithContext(ctx)
+			// Downstream handlers work from verified claims only:
+			// drop the credential (on a cloned header map) so it
+			// cannot leak through handler logging or error paths.
+			req.Header = r.Header.Clone()
+			req.Header.Del("Authorization")
+			next.ServeHTTP(w, req)
 		})
 	}
 }

@@ -17,13 +17,15 @@ import (
 // captureHandler records whether it was called and what claims it
 // saw, letting tests prove downstream isolation on failure.
 type captureHandler struct {
-	called bool
-	claims *auth.Claims
-	ok     bool
+	called     bool
+	claims     *auth.Claims
+	ok         bool
+	authHeader string
 }
 
 func (h *captureHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.called = true
+	h.authHeader = r.Header.Get("Authorization")
 	h.claims, h.ok = auth.ClaimsFromContext(r.Context())
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
@@ -81,6 +83,9 @@ func TestMiddlewareValidToken(t *testing.T) {
 	}
 	if !next.called || !next.ok {
 		t.Fatalf("downstream called=%v claimsOK=%v, want true/true", next.called, next.ok)
+	}
+	if next.authHeader != "" {
+		t.Fatalf("Authorization header reached downstream handler: %q, want stripped", next.authHeader)
 	}
 	if next.claims.Subject != "user-123" {
 		t.Errorf("Subject = %q, want user-123", next.claims.Subject)
