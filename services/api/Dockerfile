@@ -1,5 +1,5 @@
 # KubeService Report API — multi-stage build (KUB-7 groundwork)
-FROM golang:1.25-bookworm AS build
+FROM golang:1.26-bookworm AS build
 WORKDIR /src
 COPY go.mod ./
 COPY services/ ./services/
