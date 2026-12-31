@@ -42,7 +42,9 @@ jobs:
       - name: Run govulncheck if a Go module exists
         run: |
           if [ -f go.mod ]; then
+            echo "::warning::DIAG go version: $(go version)"
             go install golang.org/x/vuln/cmd/govulncheck@latest
+            echo "::warning::DIAG govulncheck: $($(go env GOPATH)/bin/govulncheck -version 2>&1 | head -1)"
             "$(go env GOPATH)/bin/govulncheck" ./...
           else
             echo "SKIP: no go.mod yet (backend foundation issue will activate this job)."
