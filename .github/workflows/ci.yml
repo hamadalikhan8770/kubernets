@@ -39,6 +39,12 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
+      - name: Go vet
+        if: hashFiles('go.mod') != ''
+        run: go vet ./...
+      - name: Go tests
+        if: hashFiles('go.mod') != ''
+        run: go test ./...
       - name: Run govulncheck if a Go module exists
         run: |
           if [ -f go.mod ]; then
