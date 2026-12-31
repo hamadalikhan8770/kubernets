@@ -52,9 +52,11 @@ func loadVerifier() *auth.Verifier {
 
 // newHandler builds the routing table. /healthz is registered
 // outside the auth middleware because probes must reach it
-// before any identity exists. All other paths go through auth
-// first (unauthenticated callers get 401 before any 404, so
-// route existence is not leaked).
+// before any identity exists. All other paths go through
+// authentication first (unauthenticated callers get 401 before
+// any 404, so route existence is not leaked) and then through
+// per-route authorization (authz.Require): an authenticated
+// caller without the required permission gets a generic 403.
 func newHandler(verifier *auth.Verifier) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +65,7 @@ func newHandler(verifier *auth.Verifier) http.Handler {
 	})
 
 	protected := http.NewServeMux()
-	protected.HandleFunc("/api/v1/me", meHandler)
+	protected.Handle("/api/v1/me", authz.Require(authz.PermissionMeRead)(meHandler))
 	mux.Handle("/", auth.Middleware(verifier)(protected))
 	return mux
 }
