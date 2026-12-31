@@ -151,20 +151,26 @@ go test ./services/api/...
 go run ./services/api/cmd/server   # set OIDC_* env for protected routes
 ```
 
-PostgreSQL integration tests for `internal/tenanttx` run against
-a real PostgreSQL 16 with migrations 000001-000008 applied (see
-`db/README.md`):
+PostgreSQL integration tests for `internal/tenanttx` and
+`internal/clusters` run against a real PostgreSQL 16 with
+migrations 000001-000008 applied (see `db/README.md`). Both
+suites reseed the same tables, so run the packages serially
+(`-p 1`) when executing them together:
 
 ```bash
 TENANTTX_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/kubeservice_test?sslmode=disable \
-  go test -tags=integration ./services/api/internal/tenanttx/...
+  go test -p 1 -tags=integration ./services/api/internal/tenanttx/... ./services/api/internal/clusters/...
 ```
 
 The superuser URL is used only for setup/seeding; the tests
 connect as the genuine non-superuser `kubeservice_app` role and
 prove tenant isolation, viewer read-only downgrade, fail-closed
 identity handling, context clearing on pooled connections, audit
-append-only behaviour, and concurrent isolation. The
+append-only behaviour, and concurrent isolation. The clusters
+suite additionally drives real signed tokens through the full
+JWT + RBAC + handler chain to prove provider-wide visibility,
+customer-viewer confinement, cross-tenant isolation, rejected
+non-GET methods, and fail-closed identity mismatch. The
 `github.com/lib/pq` driver (v1.10.9) is **vendored** (pinned in
 `go.mod`, packages under `vendor/`), so builds and tests are
 hermetic — no network fetch is needed. To update it, run

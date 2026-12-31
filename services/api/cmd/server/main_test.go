@@ -23,7 +23,7 @@ import (
 // reachable without any identity, even when auth is not
 // configured.
 func TestHealthzIsPublic(t *testing.T) {
-	handler := newHandler(nil)
+	handler := newHandler(nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -36,7 +36,7 @@ func TestHealthzIsPublic(t *testing.T) {
 // closed when no verifier is configured. (The valid-token path
 // is covered by the auth package middleware tests.)
 func TestMeRejectsUnauthenticated(t *testing.T) {
-	handler := newHandler(nil)
+	handler := newHandler(nil, nil)
 	cases := []struct {
 		name   string
 		header string
@@ -171,7 +171,7 @@ func assertVerifiedIdentity(t *testing.T, body map[string]string) {
 
 func TestHandlerHealthzPublicWithVerifier(t *testing.T) {
 	f := newHandlerFixture(t)
-	handler := newHandler(f.verifier)
+	handler := newHandler(f.verifier, nil)
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -182,7 +182,7 @@ func TestHandlerHealthzPublicWithVerifier(t *testing.T) {
 
 func TestMeAcceptsValidToken(t *testing.T) {
 	f := newHandlerFixture(t)
-	handler := newHandler(f.verifier)
+	handler := newHandler(f.verifier, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
 	req.Header.Set("Authorization", "Bearer "+f.token(t))
@@ -196,7 +196,7 @@ func TestMeAcceptsValidToken(t *testing.T) {
 
 func TestMeRejectsDuplicateAuthorizationHeaders(t *testing.T) {
 	f := newHandlerFixture(t)
-	handler := newHandler(f.verifier)
+	handler := newHandler(f.verifier, nil)
 	token := f.token(t)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
@@ -214,7 +214,7 @@ func TestMeRejectsDuplicateAuthorizationHeaders(t *testing.T) {
 // verified claims, and must never authenticate on their own.
 func TestMeIgnoresUnverifiedIdentityInput(t *testing.T) {
 	f := newHandlerFixture(t)
-	handler := newHandler(f.verifier)
+	handler := newHandler(f.verifier, nil)
 
 	body := strings.NewReader(`{"provider_id":"evil-provider","customer_id":"evil-customer","role":"provider_admin","subject":"evil-user"}`)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/me?provider_id=evil-provider&customer_id=evil-customer&role=provider_admin&subject=evil-user", body)
@@ -256,7 +256,7 @@ func serve(handler http.Handler, req *http.Request) *httptest.ResponseRecorder {
 // authorized (403, never 401, never 200).
 func TestMeAuthorizationMatrix(t *testing.T) {
 	f := newHandlerFixture(t)
-	handler := newHandler(f.verifier)
+	handler := newHandler(f.verifier, nil)
 
 	for _, role := range []string{"provider_admin", "provider_operator", "customer_viewer"} {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
@@ -379,7 +379,7 @@ func TestRequirePermissionChain(t *testing.T) {
 // token's identity. Run under -race in CI.
 func TestConcurrentMixedRoleAuthorization(t *testing.T) {
 	f := newHandlerFixture(t)
-	handler := newHandler(f.verifier)
+	handler := newHandler(f.verifier, nil)
 	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -425,5 +425,112 @@ func TestConcurrentMixedRoleAuthorization(t *testing.T) {
 	close(errs)
 	for msg := range errs {
 		t.Error(msg)
+	}
+}
+
+// --- KUB-49 Phase 1: /api/v1/clusters wiring (no database) ---
+// These tests pin the fail-closed and authorization behavior of
+// the first database-backed route using a nil pool. Full
+// tenant-scoping against a real database is proven by the
+// PostgreSQL integration tests in internal/clusters.
+
+func clustersRequest(method, token string) *http.Request {
+	req := httptest.NewRequest(method, "/api/v1/clusters", nil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return req
+}
+
+// Unauthenticated callers get a generic 401 before authorization
+// or any database work — identical to /api/v1/me.
+func TestClustersRejectsUnauthenticated(t *testing.T) {
+	f := newHandlerFixture(t)
+	handler := newHandler(f.verifier, nil)
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, clustersRequest(http.MethodGet, ""))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/v1/clusters without token: status = %d, want 401", rec.Code)
+	}
+	if body := rec.Body.String(); body != "{\"error\":\"unauthorized\"}\n" {
+		t.Fatalf("body = %q, want generic unauthorized body", body)
+	}
+}
+
+// A valid token whose role is unknown to authz is rejected with
+// a generic 403 before the handler (and thus the nil pool) is
+// ever reached.
+func TestClustersRejectsUnknownRole(t *testing.T) {
+	f := newHandlerFixture(t)
+	handler := newHandler(f.verifier, nil)
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, clustersRequest(http.MethodGet, f.tokenWithRole(t, "superadmin")))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("GET /api/v1/clusters unknown role: status = %d, want 403 (body %q)", rec.Code, rec.Body.String())
+	}
+	if body := rec.Body.String(); body != "{\"error\":\"forbidden\"}\n" {
+		t.Fatalf("body = %q, want generic forbidden body", body)
+	}
+}
+
+// With authentication configured but no database pool
+// (DATABASE_URL unset/unreachable), an authorized caller gets
+// a fail-closed 503 with a generic body — while /healthz and
+// the claims-only /api/v1/me probe keep working.
+func TestClustersFailsClosedWithoutDatabase(t *testing.T) {
+	f := newHandlerFixture(t)
+	handler := newHandler(f.verifier, nil)
+	token := f.tokenWithRole(t, "provider_admin")
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, clustersRequest(http.MethodGet, token))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /api/v1/clusters nil pool: status = %d, want 503 (body %q)", rec.Code, rec.Body.String())
+	}
+	if body := rec.Body.String(); body != "{\"error\":\"service unavailable\"}\n" {
+		t.Fatalf("body = %q, want generic service-unavailable body", body)
+	}
+
+	health := httptest.NewRecorder()
+	handler.ServeHTTP(health, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if health.Code != http.StatusOK {
+		t.Fatalf("/healthz nil pool: status = %d, want 200", health.Code)
+	}
+
+	me := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	handler.ServeHTTP(me, req)
+	if me.Code != http.StatusOK {
+		t.Fatalf("/api/v1/me nil pool: status = %d, want 200 (body %q)", me.Code, me.Body.String())
+	}
+}
+
+// The route is registered GET-only: every non-GET method with a
+// valid administrator token answers 405, so no write path exists
+// at the HTTP layer (the database transaction is additionally
+// read-only).
+func TestClustersRejectsNonGETMethods(t *testing.T) {
+	f := newHandlerFixture(t)
+	handler := newHandler(f.verifier, nil)
+	token := f.tokenWithRole(t, "provider_admin")
+
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, clustersRequest(method, token))
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s /api/v1/clusters: status = %d, want 405 (body %q)", method, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// loadDB must return nil (fail-closed) when DATABASE_URL is
+// unset, mirroring loadVerifier's posture for OIDC.
+func TestLoadDBNilWhenUnset(t *testing.T) {
+	t.Setenv("DATABASE_URL", "")
+	if db := loadDB(); db != nil {
+		t.Fatalf("loadDB with empty DATABASE_URL = %v, want nil (fail-closed)", db)
 	}
 }
