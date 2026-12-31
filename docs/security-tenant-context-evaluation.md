@@ -139,11 +139,14 @@ unaffected by spoofing.
 - **Transaction-local spoof + rollback:** discarded; next `WithTx`
   transaction on the same backend scopes correctly.
 - **Session-level spoof** (`set_config('app.provider_id', '<provider2>', false)`)
-  inside a committed transaction **persists on the pooled backend**: a raw
-  query outside `WithTx` then returns provider2's rows. `WithTx` work is
-  unaffected (it always re-sets both GUCs transaction-locally), but any
-  code querying outside `WithTx` would inherit the residue — one more
-  reason raw queries outside the helper are forbidden by design.
+  inside a transaction: pre-KUB-47 this persisted on the pooled backend
+  after commit (raw queries outside `WithTx` then returned provider2's
+  rows). Since KUB-47 the commit-time tripwire sees the changed value,
+  rejects with `ErrContextTampered`, and the rollback reverts the
+  session-level change — nothing persists (`TestIntegrationGUCSessionSpoofRejectedByTripwire`).
+  `WithTx` work was always unaffected either way (it re-sets both GUCs
+  transaction-locally); raw queries outside the helper remain forbidden
+  by design.
 
 ### Evidence index
 
@@ -151,7 +154,53 @@ unaffected by spoofing.
 |---|---|
 | `TestIntegrationGUCProviderSpoofWithinTx` | tx-local provider spoof redirects reads |
 | `TestIntegrationGUCCustomerSpoofWithinTx` | tx-local customer spoof as viewer; INSERT still denied by grants |
-| `TestIntegrationGUCSessionSpoofPersistsOnPooledConnection` | session-level spoof persists on backend; `WithTx` overrides residue; rollback leaves nothing |
+| `TestIntegrationGUCSessionSpoofRejectedByTripwire` | session-level spoof left at commit rejected + rolled back (nothing persists); rollback leaves no residue |
+| `TestIntegrationGUCTransientSpoofWritePersists` | spoof → cross-tenant UPDATE → restore → commit succeeds; update persists (tripwire blind) |
+| `TestIntegrationPersistentGUCTamperRejectedAndRolledBack` | spoof left at commit rejected; spoofed UPDATE rolled back |
+| `TestIntegrationReadOnlyTxBlocksSpoofedWrite` | `WithTxReadOnly` rejects spoofed write at the database; reads scoped normally |
+
+---
+
+### 3.5 Transient spoof-and-restore evades a final-value tripwire (KUB-47 finding)
+
+Facets 1–3 above were established by KUB-45 without commit-time
+verification. During KUB-47 implementation, independent review
+identified — and the reproduction below confirms — a variant that
+any commit-time final-value check **cannot** detect: tamper with
+the GUCs *inside* the transaction, do the malicious work, then
+**restore** the original values before the transaction ends. At
+commit time the GUCs match the authenticated claims exactly, so a
+tripwire comparing final values passes — while the write
+performed under the spoofed scope has already applied and commits.
+
+`TestIntegrationGUCTransientSpoofWritePersists` proves this
+end-to-end on real PostgreSQL 16 with the genuine restricted
+`kubeservice_app` role: a provider1 `tenanttx.WithTx` transaction
+sets `app.provider_id` to provider2, UPDATEs provider2's cluster
+(1 row affected), restores `app.provider_id` to provider1, and
+commits successfully; the setup connection then confirms the
+cross-tenant UPDATE persisted. A companion test
+(`TestIntegrationPersistentGUCTamperRejectedAndRolledBack`)
+shows the same attack **without** the restore is rejected with
+`ErrContextTampered` and the write is rolled back.
+
+Consequences, stated plainly:
+
+- The KUB-47 tripwire is a **detective** control against
+  tampering *left in place at commit* (including session-level
+  changes, which the rollback also reverts). It is **not** a
+  barrier against transient spoof-and-restore, reads or writes.
+- `WithTxReadOnly` closes the write side for read-only work: the
+  database rejects writes even under a spoofed GUC
+  (`TestIntegrationReadOnlyTxBlocksSpoofedWrite`). Spoofed reads
+  inside a read-only transaction remain possible — the same GUC
+  boundary.
+- Closing the transient hole requires an identity that cannot be
+  changed by SQL in the session: alternative 3 (per-tenant login
+  roles / isolated pools keyed on `session_user`). That is a
+  separate architecture decision, not part of KUB-47.
+
+---
 
 ## 4. What is protected — and what is not
 
@@ -190,7 +239,7 @@ their customers).
 | # | Alternative | Stops GUC spoof? | Complexity | Ops / scaling cost | Verdict |
 |---|---|---|---|---|---|
 | 1 | **Status quo + documented boundary**: GUC-RLS for accidental-mistake protection; injection prevented by parameterization discipline | No — accepted, out of boundary | None | None | **Adopt as base** (§6) |
-| 2 | **Commit-time GUC tripwire**: `WithTx` re-reads both GUCs before commit, rolls back on mismatch | Partially: spoof-then-write cannot commit; spoofed *reads* already happened | Low (additive in `tenanttx`) | Negligible | **Adopt (KUB-47)** as detective control |
+| 2 | **Commit-time GUC tripwire**: `WithTx` re-reads both GUCs before commit, rolls back on mismatch | Detective only: tampering *left in place* is rejected and its writes rolled back; **transient spoof-and-restore evades it entirely** (proven §3.5) | Low (additive in `tenanttx`) | Negligible | **Adopted (KUB-47)** as detective control — never a barrier claim |
 | 3 | **Per-tenant login roles** (policies keyed on `current_user` via role→tenant mapping; app connects *as* the tenant role) | Yes — `session_user` cannot be forged; `SET ROLE` only into memberships, and the login role must hold none | High: role provisioning lifecycle, per-tenant pools/credentials, migration of all policies | Pool explosion: tenants × pool size connections; per-customer roles do not scale; per-provider (few) is feasible but still multiplies pools | **Defer**: only if threat model ever requires injection-resistance; spike before any commitment |
 | 4 | **Security-definer functions / views** as the data boundary | No: arbitrary SQL can call the functions directly with forged arguments; definer functions add owner-rights attack surface if imperfect | Medium–high | Centralizes logic; every query shape becomes a function | **Reject as boundary**; possible future centralization aid only |
 | 5 | **Query-shape restrictions**: parameterized-only rule, no multi-statement exec, read-only transactions for read handlers, statement timeouts | Reduces injection blast radius (no stacked `set_config`+SELECT via a string field); not a boundary vs arbitrary SQL | Low–medium | Negligible | **Adopt (KUB-47)** as companion controls |
@@ -214,10 +263,12 @@ both necessary and, for actor 2, sufficient in combination with review.
    value), with the boundary stated wherever the mechanism is described
    (`tenanttx` package doc, `db/README.md`, `SECURITY.md`, API README).
 2. **Add the KUB-47 controls before the first database-backed product
-   route:** commit-time GUC tripwire in `WithTx` (alternative 2);
-   parameterization discipline + read-only transactions for read-only
-   handlers (alternative 5); flip the §3 reproduction tests to assert
-   denial of writes under the tripwire (reads remain documented).
+   route:** commit-time GUC tripwire in `WithTx` (alternative 2 — since
+   corrected by the KUB-47 review: detective against persistent
+   tampering only, see §3.5 and §10); parameterization discipline +
+   read-only transactions for read-only handlers (alternative 5, via
+   `WithTxReadOnly`); reproduction tests updated to assert the exact
+   split (persistent rejected, transient still possible).
 3. **Do not** adopt per-tenant login roles now; revisit only if the
    threat model changes (e.g. a future feature must run genuinely
    untrusted SQL, or compliance demands injection-resistant isolation).
@@ -233,7 +284,7 @@ both necessary and, for actor 2, sufficient in combination with review.
   explicit threat model above (trusted code, parameterized queries,
   least-privilege grants, tripwire).
 - **Before customer data / DB-backed product routes (gate for KUB-47):**
-  (i) tripwire implemented + tested on real PostgreSQL; (ii)
+  (i) tripwire implemented (detective, persistent tampering) + tested on real PostgreSQL; (ii)
   parameterization/no-dynamic-SQL rule documented and review-enforced,
   read-only transactions for read handlers; (iii) reproduction tests
   updated to assert the new behaviour; (iv) `SECURITY.md` threat model
@@ -262,3 +313,38 @@ both necessary and, for actor 2, sufficient in combination with review.
 - Issues: KUB-43 (tenant context), KUB-44 (connection identity), KUB-45
   (this evaluation), KUB-47 (hardening implementation), KUB-46 (CI
   required checks).
+
+
+---
+
+## 10. Addendum — KUB-47 implementation (2026-12-31)
+
+KUB-47 implemented the agreed hardening with the corrected
+guarantee from §3.5:
+
+- **Final-value tripwire** (`tenanttx.verifyContextUnchanged`):
+  re-reads both tenant GUCs immediately before commit; any
+  mismatch — or a failed check — rolls back with
+  `ErrContextTampered`. This catches tampering left in place
+  (transaction-local or session-level) and rolls back writes
+  made under the spoofed scope. It does **not** detect
+  transient tampering restored before commit, and must never be
+  described as doing so (§3.5 evidence:
+  `TestIntegrationGUCTransientSpoofWritePersists`).
+- **`WithTxReadOnly`**: begins the transaction with
+  `sql.TxOptions{ReadOnly: true}` so PostgreSQL rejects writes
+  even under a spoofed GUC. Read-only handlers must use it.
+  Spoofed reads remain possible in any `WithTx` variant.
+- **Parameterization discipline** (no dynamic SQL construction,
+  no multi-statement strings, no tenant values interpolated):
+  the defence against ordinary SQL injection entering the
+  shared app role. Handler code must follow it; `tenanttx`
+  itself issues only fixed statements with bound parameters.
+- **Explicitly outside the boundary**: arbitrary SQL executing
+  as the shared `kubeservice_app` role can always change the
+  tenant GUCs (and restore them). If the project ever requires
+  protection against arbitrary SQL under the shared app role,
+  that needs alternative 3 (per-tenant authenticated database
+  identities / isolated pools keyed on `session_user`) as a
+  separate architecture issue. KUB-47 does not solve it and
+  does not claim to.

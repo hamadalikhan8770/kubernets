@@ -102,7 +102,12 @@ rollback-and-reapply pass.
   `TestIntegrationGUC*Spoof*` tests). Treat arbitrary-SQL /
   SQL-injection resistance as out of scope for this mechanism:
   parameterized queries only, never string-built SQL. Hardening
-  (commit-time GUC tripwire) is tracked in KUB-47.
+  (KUB-47): the commit-time GUC tripwire detects — and rolls
+  back — tampering *left in place at commit* (transient
+  spoof-and-restore evades it; proven on PostgreSQL 16), and
+  `WithTxReadOnly` makes the database reject writes even under
+  a spoofed GUC. See
+  `docs/security-tenant-context-evaluation.md` §3.5/§10.
 - Composite foreign keys `(customer_id, provider_id)` make
   cross-provider linkage impossible even for privileged writers.
 - `audit_log` is append-only: the app role has no UPDATE/DELETE

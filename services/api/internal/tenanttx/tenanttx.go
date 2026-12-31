@@ -32,7 +32,19 @@
 // statement running under kubeservice_app can call set_config
 // and redirect RLS scope for the rest of the transaction
 // (reproduced on real PostgreSQL — the GUC-spoof integration
-// tests assert this current behaviour).
+// tests pin this boundary exactly, including which variants
+// the tripwire below can and cannot see).
+// As a detective control (KUB-47), WithTx re-reads both GUCs
+// immediately before commit and rolls back with
+// ErrContextTampered if they no longer match what it set. This
+// catches tampering left in place at commit — including
+// session-level set_config changes — and prevents its writes
+// from committing. It cannot detect transient tampering that
+// is restored before commit, and it cannot undo cross-tenant
+// reads already performed. Read-only work should use
+// WithTxReadOnly, whose read-only transaction makes the
+// database itself reject writes (even under a spoofed GUC)
+// while reads remain within the same boundary.
 // Isolation against SQL injection therefore rests on never
 // interpolating untrusted input into SQL — parameterized
 // queries only — plus least-privilege grants. Do not claim
@@ -72,6 +84,7 @@ var (
 	ErrInvalidClaims       = errors.New("tenanttx: invalid or missing verified claims")
 	ErrIdentityMismatch    = errors.New("tenanttx: verified identity does not match provisioned user")
 	ErrUntrustedConnection = errors.New("tenanttx: pool connection is not the restricted kubeservice_app role")
+	ErrContextTampered     = errors.New("tenanttx: tenant context GUCs changed during transaction")
 )
 
 // appRole is the only database role accepted for the application
@@ -99,19 +112,41 @@ type tenantContext struct {
 
 // WithTx runs fn inside one transaction scoped to the tenant in
 // claims. It first verifies the pool connection is the
-// restricted kubeservice_app identity (see verifyAppConnection),
-// establishes transaction-local provider/customer context (and,
-// for customer_viewer, downgrades to the SELECT-only
-// kubeservice_viewer role), verifies the provisioned user row
-// matches the claims, then invokes fn with the transaction. Any failure — invalid claims, membership
-// mismatch, setup or fn error, cancellation — rolls back
-// (the deferred rollback is a no-op after a successful commit)
-// and returns the error without committing. fn must use the
-// provided *sql.Tx for ALL database work; using the *sql.DB
-// directly inside fn would bypass the tenant context. Identity
-// is taken only from claims (already verified upstream);
-// request parameters and headers are never read.
+// restricted kubeservice_app identity (see
+// verifyAppConnection), establishes transaction-local
+// provider/customer context (and, for customer_viewer,
+// downgrades to the SELECT-only kubeservice_viewer role),
+// verifies the provisioned user row matches the claims, then
+// invokes fn with the transaction. Immediately before
+// committing it re-reads both tenant GUCs and rolls back with
+// ErrContextTampered if they no longer match what it set (the
+// package documentation describes exactly what this
+// final-value check can and cannot detect). Any failure —
+// invalid claims, membership mismatch, context tampering,
+// setup or fn error, cancellation — rolls back (the deferred
+// rollback is a no-op after a successful commit) and returns
+// the error without committing. fn must use the provided
+// *sql.Tx for ALL database work; using the *sql.DB directly
+// inside fn would bypass the tenant context. Identity is
+// taken only from claims (already verified upstream); request
+// parameters and headers are never read.
 func WithTx(ctx context.Context, db *sql.DB, claims *auth.Claims, fn func(*sql.Tx) error) error {
+	return withTx(ctx, db, claims, false, fn)
+}
+
+// WithTxReadOnly is WithTx for read-only work: the transaction
+// is begun read-only, so the database itself rejects every
+// write attempt — including writes attempted after tampering
+// with the tenant GUCs mid-transaction (see the package
+// documentation and KUB-47). Reads remain subject to the same
+// GUC boundary as WithTx; read-only transactions prevent
+// cross-tenant writes, not cross-tenant reads under a spoofed
+// GUC. Prefer this variant for every handler that only reads.
+func WithTxReadOnly(ctx context.Context, db *sql.DB, claims *auth.Claims, fn func(*sql.Tx) error) error {
+	return withTx(ctx, db, claims, true, fn)
+}
+
+func withTx(ctx context.Context, db *sql.DB, claims *auth.Claims, readOnly bool, fn func(*sql.Tx) error) error {
 	if db == nil {
 		return errors.New("tenanttx: nil *sql.DB")
 	}
@@ -122,7 +157,7 @@ func WithTx(ctx context.Context, db *sql.DB, claims *auth.Claims, fn func(*sql.T
 	if err != nil {
 		return err // fail closed before touching the database
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: readOnly})
 	if err != nil {
 		return fmt.Errorf("tenanttx: begin: %w", err)
 	}
@@ -140,8 +175,34 @@ func WithTx(ctx context.Context, db *sql.DB, claims *auth.Claims, fn func(*sql.T
 	if err := fn(tx); err != nil {
 		return err
 	}
+	if err := verifyContextUnchanged(ctx, tx, tc); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("tenanttx: commit: %w", err)
+	}
+	return nil
+}
+
+// verifyContextUnchanged is the final-value tripwire
+// (KUB-47): it re-reads both tenant GUCs immediately before
+// commit and fails closed if either differs from what apply
+// set for this transaction. This detects tampering left in
+// place at commit (transaction-local or session-level) and,
+// via the deferred rollback, prevents its writes from
+// committing. It is a detective control only: tampering that
+// is restored before commit is invisible to it, and
+// cross-tenant reads already performed cannot be undone. See
+// the package documentation for the full boundary.
+func verifyContextUnchanged(ctx context.Context, tx *sql.Tx, tc tenantContext) error {
+	var providerID, customerID string
+	row := tx.QueryRowContext(ctx, `SELECT current_setting('app.provider_id', true), current_setting('app.customer_id', true)`)
+	if err := row.Scan(&providerID, &customerID); err != nil {
+		return fmt.Errorf("%w: context check: %w", ErrContextTampered, err)
+	}
+	if providerID != tc.providerID || customerID != tc.customerID {
+		return fmt.Errorf("%w: provider_id=%q customer_id=%q, want provider_id=%q customer_id=%q",
+			ErrContextTampered, providerID, customerID, tc.providerID, tc.customerID)
 	}
 	return nil
 }

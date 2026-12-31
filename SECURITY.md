@@ -30,8 +30,15 @@ and the `TestIntegrationGUC*Spoof*` tests in
 
 Isolation against SQL injection therefore rests on application
 discipline, not on the GUCs: parameterized queries only (never
-string-built SQL), least-privilege database grants, and the planned
-commit-time GUC integrity tripwire (KUB-47). Do not claim
-injection-resistant tenant isolation for the current design. Viewer
+string-built SQL), least-privilege database grants, and the
+commit-time GUC integrity tripwire (KUB-47), which detects (and
+rolls back) GUC tampering *left in place at commit* — transaction-
+local or session-level — via `ErrContextTampered`. The tripwire
+cannot detect transient tampering restored before commit
+(`TestIntegrationGUCTransientSpoofWritePersists` proves a
+cross-tenant UPDATE can survive it); `WithTxReadOnly` closes the
+write side for read-only work by making the database reject writes
+even under a spoofed GUC. Do not claim injection-resistant tenant
+isolation for the current design. Viewer
 read-only behaviour is additionally enforced by database grants
 (SELECT-only `kubeservice_viewer` role), which a GUC change cannot widen.

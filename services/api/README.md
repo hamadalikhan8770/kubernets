@@ -106,6 +106,18 @@ transaction scoped to the verified caller:
   tenant's transaction. Any failure (invalid claims, membership
   mismatch, setup/work error, cancellation) rolls back; nothing
   commits unscoped.
+- Immediately before commit, `WithTx` re-reads both tenant GUCs
+  and rolls back with `ErrContextTampered` if they differ from the
+  claimed tenant (KUB-47). This catches tampering *left in place*
+  at commit (including session-level changes). It cannot detect
+  transient tampering restored before commit — proven on
+  PostgreSQL 16 — and spoofed reads are never prevented; see
+  `docs/security-tenant-context-evaluation.md` §3.5. Handler SQL
+  must stay parameterized (no string-built SQL, no multi-statement
+  strings).
+- Use `WithTxReadOnly` for read-only handlers: it begins a
+  read-only transaction, so the database rejects writes even
+  under a spoofed GUC.
 - `fn` must use only the provided `*sql.Tx`. Queries run without
   this helper see no rows (forced RLS is fail-closed).
 - The pool must connect as the restricted `kubeservice_app` role.

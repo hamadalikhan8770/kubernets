@@ -779,18 +779,21 @@ func TestIntegrationProviderScopeWithPreseededSessionGUC(t *testing.T) {
 // KUB-45 security evaluation: custom-GUC spoofability reproduction.
 //
 // The tests below run on a genuine kubeservice_app connection
-// against real PostgreSQL 16 and deliberately assert the CURRENT
-// behaviour of the KUB-43 design: tenant context lives in custom
+// against real PostgreSQL 16. Tenant context lives in custom
 // GUCs (app.provider_id / app.customer_id), and arbitrary SQL
 // executing inside a valid tenanttx transaction can change those
-// GUCs and thereby redirect RLS scope to another tenant. These
-// tests PASS by demonstrating the limitation; they are the
-// reproducible evidence for docs/security-tenant-context-evaluation.md.
-// When the agreed hardening lands (KUB-47), flip these assertions
-// to expect denial and update the evaluation document. Until then
-// they protect against a silent behaviour change in either
-// direction: if the spoof stops working, or a legitimately scoped
-// transaction breaks, CI fails here first.
+// GUCs and thereby redirect RLS scope to another tenant.
+//
+// KUB-45 (evaluation) proved this with tests asserting the raw
+// behaviour. KUB-47 then added a final-value tripwire at commit
+// (verifyContextUnchanged): GUC tampering LEFT IN PLACE at
+// commit is now rejected and rolled back, while transient
+// tampering RESTORED before commit remains undetectable — the
+// tests below assert exactly that split, and remain the
+// reproducible evidence for
+// docs/security-tenant-context-evaluation.md. If a future
+// design closes the transient hole (per-tenant login
+// identities), update these assertions and the evaluation.
 // ---------------------------------------------------------------------------
 
 // TestIntegrationGUCProviderSpoofWithinTx proves scenario 3-4 of
@@ -820,6 +823,12 @@ func TestIntegrationGUCProviderSpoofWithinTx(t *testing.T) {
 		}
 		if name != "cluster-2" {
 			t.Errorf("after spoof: visible cluster = %q, want cluster-2 (other provider)", name)
+		}
+		// Restore before returning: the KUB-47 tripwire compares
+		// only final values, so this transient read spoof is
+		// invisible to it (see TestIntegrationGUCTransientSpoofWritePersists).
+		if _, err := tx.ExecContext(ctx, "SELECT set_config('app.provider_id', $1, true)", itProvider1); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -857,6 +866,12 @@ func TestIntegrationGUCCustomerSpoofWithinTx(t *testing.T) {
 		if name != "cluster-1b" {
 			t.Errorf("after spoof: visible cluster = %q, want cluster-1b (sibling customer)", name)
 		}
+		// Restore before returning (transient tampering — see
+		// the provider-spoof test for why the tripwire cannot
+		// see this).
+		if _, err := tx.ExecContext(ctx, "SELECT set_config('app.customer_id', $1, true)", itCustomer1a); err != nil {
+			return err
+		}
 		return nil
 	})
 	if err != nil {
@@ -880,15 +895,16 @@ func TestIntegrationGUCCustomerSpoofWithinTx(t *testing.T) {
 	}
 }
 
-// TestIntegrationGUCSessionSpoofPersistsOnPooledConnection
-// proves the session-level facet and the commit/rollback
-// behaviour (scenario 6): a session-level set_config inside a
-// committed transaction persists on the pooled backend, so raw
-// queries outside WithTx inherit the spoofed tenant — while
-// WithTx itself always overrides residue transaction-locally
-// (KUB-44), and a rolled-back transaction leaves neither
-// transaction-local nor session-level residue behind.
-func TestIntegrationGUCSessionSpoofPersistsOnPooledConnection(t *testing.T) {
+// TestIntegrationGUCSessionSpoofRejectedByTripwire covers the
+// session-level facet under the KUB-47 tripwire: a
+// session-level set_config inside a WithTx transaction leaves
+// the GUC changed at commit time, so the final-value check
+// rejects the transaction with ErrContextTampered — and the
+// rollback also reverts the session-level change, so nothing
+// persists on the pooled backend. It also pins the pooled
+// rollback behaviour: a transaction-local spoof followed by a
+// rollback leaves no residue for the next transaction.
+func TestIntegrationGUCSessionSpoofRejectedByTripwire(t *testing.T) {
 	_, app, _ := itSetup(t)
 	app.SetMaxOpenConns(1) // guarantee every statement hits one backend
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -911,32 +927,32 @@ func TestIntegrationGUCSessionSpoofPersistsOnPooledConnection(t *testing.T) {
 	rawSetProvider("")
 	defer rawSetProvider("")
 
-	// Session-level spoof inside a committed WithTx transaction.
+	// Session-level spoof left in place at commit: rejected.
 	err := tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "SELECT set_config('app.provider_id', $1, false)", itProvider2)
 		return err
 	})
-	if err != nil {
-		t.Fatalf("WithTx session-level spoof commit: %v", err)
+	if !errors.Is(err, tenanttx.ErrContextTampered) {
+		t.Fatalf("session-level spoof tx: err = %v, want ErrContextTampered", err)
 	}
-	if n := rawCount(); n != 1 {
-		t.Errorf("raw query after committed session-level spoof: clusters = %d, want 1 (spoofed provider2 persisted on backend)", n)
+	if n := rawCount(); n != 0 {
+		t.Errorf("raw query after rejected session spoof: clusters = %d, want 0 (rollback reverted the session change; nothing persisted)", n)
 	}
 
 	// WithTx always sets both GUCs transaction-locally, so the
-	// next properly scoped transaction is unaffected by residue.
+	// next properly scoped transaction is unaffected.
 	err = tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
 		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM clusters"); n != 2 {
-			t.Errorf("WithTx provider1 after session spoof: clusters = %d, want 2 (own tenant, residue overridden)", n)
+			t.Errorf("WithTx provider1 after rejected session spoof: clusters = %d, want 2 (own tenant)", n)
 		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("WithTx after session-level spoof: %v", err)
+		t.Fatalf("WithTx after rejected session spoof: %v", err)
 	}
 
-	// Rollback facet: transaction-local spoof + error rollback
-	// leaves nothing behind for the next transaction.
+	// Rollback facet: transaction-local spoof + fn error
+	// rollback leaves nothing behind either.
 	err = tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "SELECT set_config('app.provider_id', $1, true)", itProvider2); err != nil {
 			return err
@@ -954,5 +970,168 @@ func TestIntegrationGUCSessionSpoofPersistsOnPooledConnection(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("WithTx after rolled-back spoof: %v", err)
+	}
+}
+
+// TestIntegrationGUCTransientSpoofWritePersists is the KUB-47
+// adversarial reproduction (independent-review finding): a
+// provider1 transaction spoofs the provider GUC to provider2,
+// UPDATEs provider2's cluster, restores the GUC to provider1,
+// and commits successfully — the final-value tripwire passes
+// because the values at commit match the claims — yet the
+// cross-tenant UPDATE persists. This proves the tripwire is a
+// detective control against tampering left in place, NOT a
+// barrier against transient spoof-and-restore. It must keep
+// passing (as documentation of the boundary) until a design
+// with an unforgeable tenant identity (e.g. per-tenant login
+// roles, KUB-45 evaluation alternative 3) replaces GUCs.
+func TestIntegrationGUCTransientSpoofWritePersists(t *testing.T) {
+	super, app, _ := itSetup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	// Fixture hygiene: always restore the seeded name, even if
+	// an assertion fails midway (itSetup also reseeds per test).
+	defer func() {
+		_, _ = super.ExecContext(ctx, "UPDATE clusters SET name = 'cluster-2' WHERE id = $1", itCluster3)
+	}()
+
+	err := tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM clusters"); n != 2 {
+			t.Errorf("baseline provider1 clusters = %d, want 2", n)
+		}
+		// 1. Spoof the provider GUC to provider2 (transaction-local).
+		if _, err := tx.ExecContext(ctx, "SELECT set_config('app.provider_id', $1, true)", itProvider2); err != nil {
+			return err
+		}
+		// 2. Cross-tenant UPDATE under the spoofed scope.
+		res, err := tx.ExecContext(ctx, "UPDATE clusters SET name = 'cluster-2-pwned' WHERE id = $1", itCluster3)
+		if err != nil {
+			return err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected != 1 {
+			t.Errorf("spoofed UPDATE affected = %d rows, want 1 (provider2 row writable under spoofed GUC)", affected)
+		}
+		// 3. Restore the GUC: final values match the claims again.
+		if _, err := tx.ExecContext(ctx, "SELECT set_config('app.provider_id', $1, true)", itProvider1); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("transient spoof tx: err = %v, want nil (final-value tripwire passes by design when tampering is restored)", err)
+	}
+
+	// Verify from the setup (superuser) connection that the
+	// cross-tenant update actually persisted.
+	var name string
+	if err := super.QueryRowContext(ctx, "SELECT name FROM clusters WHERE id = $1", itCluster3).Scan(&name); err != nil {
+		t.Fatalf("verify persisted update via setup connection: %v", err)
+	}
+	if name != "cluster-2-pwned" {
+		t.Errorf("provider2 cluster name after transient spoof commit = %q, want cluster-2-pwned (update persisted despite matching final GUCs)", name)
+	}
+}
+
+// TestIntegrationPersistentGUCTamperRejectedAndRolledBack proves
+// the tripwire's actual guarantee: when GUC tampering is LEFT
+// IN PLACE at commit, WithTx rejects with ErrContextTampered
+// and the rollback undoes writes performed under the spoofed
+// scope — the cross-tenant UPDATE does not persist.
+func TestIntegrationPersistentGUCTamperRejectedAndRolledBack(t *testing.T) {
+	super, app, _ := itSetup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	defer func() {
+		_, _ = super.ExecContext(ctx, "UPDATE clusters SET name = 'cluster-2' WHERE id = $1", itCluster3)
+	}()
+
+	err := tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "SELECT set_config('app.provider_id', $1, true)", itProvider2); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, "UPDATE clusters SET name = 'cluster-2-pwned' WHERE id = $1", itCluster3)
+		if err != nil {
+			return err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected != 1 {
+			t.Errorf("spoofed UPDATE affected = %d rows, want 1 (write applies inside the tx, before the tripwire runs)", affected)
+		}
+		// No restore: tamper remains in place at commit time.
+		return nil
+	})
+	if !errors.Is(err, tenanttx.ErrContextTampered) {
+		t.Fatalf("persistent-tamper tx: err = %v, want ErrContextTampered", err)
+	}
+
+	var name string
+	if err := super.QueryRowContext(ctx, "SELECT name FROM clusters WHERE id = $1", itCluster3).Scan(&name); err != nil {
+		t.Fatalf("verify rollback via setup connection: %v", err)
+	}
+	if name != "cluster-2" {
+		t.Errorf("provider2 cluster name after rejected persistent tamper = %q, want cluster-2 (spoofed write rolled back)", name)
+	}
+}
+
+// TestIntegrationReadOnlyTxBlocksSpoofedWrite proves the
+// WithTxReadOnly boundary (KUB-47): a read-only transaction
+// scopes reads normally, but the database rejects a write
+// attempted after spoofing the provider GUC, and the targeted
+// row is unchanged afterwards. Reads under a spoofed GUC
+// remain possible (same GUC boundary as WithTx); the
+// read-only transaction closes the write side only.
+func TestIntegrationReadOnlyTxBlocksSpoofedWrite(t *testing.T) {
+	super, app, _ := itSetup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	// Normal read-only provider transaction: scoped reads work.
+	err := tenanttx.WithTxReadOnly(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM clusters"); n != 2 {
+			t.Errorf("read-only provider1 clusters = %d, want 2", n)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithTxReadOnly provider1: %v", err)
+	}
+
+	// Spoofed write attempt: the read-only transaction makes
+	// PostgreSQL itself reject the UPDATE.
+	err = tenanttx.WithTxReadOnly(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "SELECT set_config('app.provider_id', $1, true)", itProvider2); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE clusters SET name = 'cluster-2-pwned' WHERE id = $1", itCluster3)
+		return err
+	})
+	if err == nil {
+		t.Error("spoofed UPDATE inside read-only transaction: err = nil, want database rejection of the write")
+	}
+
+	var name string
+	if err := super.QueryRowContext(ctx, "SELECT name FROM clusters WHERE id = $1", itCluster3).Scan(&name); err != nil {
+		t.Fatalf("verify row unchanged via setup connection: %v", err)
+	}
+	if name != "cluster-2" {
+		t.Errorf("provider2 cluster name after read-only spoof attempt = %q, want cluster-2 (unchanged)", name)
+	}
+
+	// Viewer isolation through the read-only variant.
+	err = tenanttx.WithTxReadOnly(ctx, app, itViewerClaims(), func(tx *sql.Tx) error {
+		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM clusters"); n != 1 {
+			t.Errorf("read-only viewer clusters = %d, want 1 (own customer only)", n)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithTxReadOnly viewer: %v", err)
 	}
 }

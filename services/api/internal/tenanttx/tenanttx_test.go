@@ -48,6 +48,13 @@ type fakeRecorder struct {
 	identityBypassRLS    bool
 	identityMissing      bool
 	identityErr          error
+	tripwireProvider     *string
+	tripwireCustomer     *string
+	tripwireMissing      bool
+	tripwireErr          error
+	liveProvider         string
+	liveCustomer         string
+	beginReadOnly        bool
 }
 
 var fakeRec = &fakeRecorder{}
@@ -76,6 +83,13 @@ func (r *fakeRecorder) reset() {
 	r.identityBypassRLS = false
 	r.identityMissing = false
 	r.identityErr = nil
+	r.tripwireProvider = nil
+	r.tripwireCustomer = nil
+	r.tripwireMissing = false
+	r.tripwireErr = nil
+	r.liveProvider = ""
+	r.liveCustomer = ""
+	r.beginReadOnly = false
 }
 
 func (r *fakeRecorder) snapshot() []fakeEvent {
@@ -126,6 +140,17 @@ func (c *fakeConn) Begin() (driver.Tx, error) {
 	return &fakeTx{conn: c}, nil
 }
 
+func (c *fakeConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	fakeRec.record("begin", c.id, "", nil)
+	fakeRec.mu.Lock()
+	fakeRec.beginReadOnly = opts.ReadOnly
+	fakeRec.mu.Unlock()
+	if fakeRec.beginErr != nil {
+		return nil, fakeRec.beginErr
+	}
+	return &fakeTx{conn: c}, nil
+}
+
 type fakeTx struct {
 	conn *fakeConn
 }
@@ -150,7 +175,16 @@ func (s *fakeStmt) Close() error { return nil }
 func (s *fakeStmt) NumInput() int { return -1 }
 
 func (s *fakeStmt) Exec(args []driver.Value) (driver.Result, error) {
-	fakeRec.record("exec", s.conn.id, s.query, argStrings(args))
+	vals := argStrings(args)
+	fakeRec.record("exec", s.conn.id, s.query, vals)
+	// Track live GUC values from set_config statements so the
+	// tripwire query reports what the session currently holds,
+	// including work-function tampering (KUB-47 tests).
+	if len(vals) > 0 && strings.Contains(s.query, "set_config('app.provider_id'") {
+		fakeRec.setLiveGUC("provider", vals[0])
+	} else if len(vals) > 0 && strings.Contains(s.query, "set_config('app.customer_id'") {
+		fakeRec.setLiveGUC("customer", vals[0])
+	}
 	if fakeRec.execErr != nil && fakeRec.execFailSub != "" && strings.Contains(s.query, fakeRec.execFailSub) {
 		return nil, fakeRec.execErr
 	}
@@ -164,6 +198,12 @@ func (s *fakeStmt) Query(args []driver.Value) (driver.Rows, error) {
 			return nil, fakeRec.identityErr
 		}
 		return fakeRec.identityRows(), nil
+	}
+	if strings.Contains(s.query, "current_setting('app.provider_id'") {
+		if fakeRec.tripwireErr != nil {
+			return nil, fakeRec.tripwireErr
+		}
+		return fakeRec.gucRows(), nil
 	}
 	rows := &fakeRows{cols: []string{"provider_id", "customer_id", "role"}}
 	if fakeRec.membershipFound {
@@ -196,6 +236,37 @@ func (r *fakeRecorder) identityRows() driver.Rows {
 		cols: cols,
 		rows: [][]driver.Value{{sessionUser, currentUser, r.identitySuper, r.identityBypassRLS}},
 	}
+}
+
+func (r *fakeRecorder) setLiveGUC(which, value string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if which == "provider" {
+		r.liveProvider = value
+	} else {
+		r.liveCustomer = value
+	}
+}
+
+// gucRows builds the verifyContextUnchanged result: the live
+// tracked GUC values, unless a test overrides them to simulate
+// tampering left in place at commit.
+func (r *fakeRecorder) gucRows() driver.Rows {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cols := []string{"app.provider_id", "app.customer_id"}
+	if r.tripwireMissing {
+		return &fakeRows{cols: cols}
+	}
+	provider := r.liveProvider
+	if r.tripwireProvider != nil {
+		provider = *r.tripwireProvider
+	}
+	customer := r.liveCustomer
+	if r.tripwireCustomer != nil {
+		customer = *r.tripwireCustomer
+	}
+	return &fakeRows{cols: cols, rows: [][]driver.Value{{provider, customer}}}
 }
 
 type fakeRows struct {
@@ -350,7 +421,7 @@ func TestWithTxProviderHappyPath(t *testing.T) {
 	}
 
 	events := fakeRec.snapshot()
-	assertKinds(t, events, []string{"begin", "query", "exec", "exec", "query", "exec", "commit"})
+	assertKinds(t, events, []string{"begin", "query", "exec", "exec", "query", "exec", "query", "commit"})
 	assertTxLocalOnly(t, events)
 	assertSingleConn(t, events)
 
@@ -407,7 +478,7 @@ func TestWithTxViewerSetsCustomerAndRole(t *testing.T) {
 	}
 
 	events := fakeRec.snapshot()
-	assertKinds(t, events, []string{"begin", "query", "exec", "exec", "exec", "query", "exec", "commit"})
+	assertKinds(t, events, []string{"begin", "query", "exec", "exec", "exec", "query", "exec", "query", "commit"})
 	assertTxLocalOnly(t, events)
 	assertSingleConn(t, events)
 
@@ -789,5 +860,112 @@ func TestWithTxRejectsUntrustedConnection(t *testing.T) {
 				t.Errorf("commit=%d rollback=%d, want 0/1", fakeRec.count("commit"), fakeRec.count("rollback"))
 			}
 		})
+	}
+}
+
+// TestWithTxRejectsPersistentContextTamper proves the KUB-47
+// final-value tripwire: when the tenant GUCs still differ from
+// what WithTx set at commit time, the transaction rolls back
+// with ErrContextTampered and never commits. Also covers the
+// customer-GUC variant on the viewer path and a failing
+// tripwire query (both fail closed).
+func TestWithTxRejectsPersistentContextTamper(t *testing.T) {
+	db := newFakeDB(t)
+	setMembership(true, fakeProviderID, nil, "provider_admin")
+	other := fakeOtherID
+	fakeRec.tripwireProvider = &other
+
+	called := false
+	err := WithTx(context.Background(), db, fakeProviderClaims(), func(tx *sql.Tx) error {
+		called = true
+		return nil
+	})
+	if !errors.Is(err, ErrContextTampered) {
+		t.Fatalf("WithTx with tampered final provider GUC: err = %v, want ErrContextTampered", err)
+	}
+	if !called {
+		t.Error("work function was not called (tripwire runs after fn, before commit)")
+	}
+	if fakeRec.count("commit") != 0 || fakeRec.count("rollback") != 1 {
+		t.Errorf("commit=%d rollback=%d, want 0/1 (tampered transaction must not commit)", fakeRec.count("commit"), fakeRec.count("rollback"))
+	}
+
+	// Customer GUC tamper on the viewer path, left in place.
+	db2 := newFakeDB(t)
+	cust := fakeCustomerID
+	setMembership(true, fakeProviderID, &cust, "customer_viewer")
+	fakeRec.tripwireCustomer = &other
+	viewer := &auth.Claims{Subject: fakeSubject, ProviderID: fakeProviderID, CustomerID: fakeCustomerID, Role: "customer_viewer"}
+	err = WithTx(context.Background(), db2, viewer, func(tx *sql.Tx) error { return nil })
+	if !errors.Is(err, ErrContextTampered) {
+		t.Fatalf("viewer WithTx with tampered final customer GUC: err = %v, want ErrContextTampered", err)
+	}
+	if fakeRec.count("commit") != 0 {
+		t.Error("tampered viewer transaction committed, want rollback")
+	}
+
+	// A failing tripwire query also fails closed.
+	db3 := newFakeDB(t)
+	setMembership(true, fakeProviderID, nil, "provider_admin")
+	fakeRec.tripwireMissing = true
+	err = WithTx(context.Background(), db3, fakeProviderClaims(), func(tx *sql.Tx) error { return nil })
+	if !errors.Is(err, ErrContextTampered) {
+		t.Fatalf("WithTx with missing tripwire row: err = %v, want ErrContextTampered", err)
+	}
+	if fakeRec.count("commit") != 0 {
+		t.Error("transaction with unverifiable context committed, want rollback")
+	}
+}
+
+// TestWithTxFinalValueTripwireMissesTransientTamper documents
+// the tripwire's known blindness (KUB-47 review finding): a
+// work function that changes the provider GUC and restores it
+// before returning leaves matching final values, so the
+// transaction commits. The real-PostgreSQL proof that a
+// cross-tenant UPDATE inside that window persists is
+// TestIntegrationGUCTransientSpoofWritePersists.
+func TestWithTxFinalValueTripwireMissesTransientTamper(t *testing.T) {
+	db := newFakeDB(t)
+	setMembership(true, fakeProviderID, nil, "provider_admin")
+
+	err := WithTx(context.Background(), db, fakeProviderClaims(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(context.Background(), "SELECT set_config('app.provider_id', $1, true)", fakeOtherID); err != nil {
+			return err
+		}
+		// Attacker statements would run here, under the spoofed scope.
+		_, err := tx.ExecContext(context.Background(), "SELECT set_config('app.provider_id', $1, true)", fakeProviderID)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("WithTx transient tamper: err = %v, want nil (final values match; tripwire is blind to restored tampering by design)", err)
+	}
+	if fakeRec.count("commit") != 1 {
+		t.Errorf("commits = %d, want 1 (transient tamper undetected by final-value check)", fakeRec.count("commit"))
+	}
+}
+
+// TestWithTxReadOnlyBeginsReadOnlyTransaction proves
+// WithTxReadOnly begins a read-only transaction (so the
+// database rejects writes, even under a spoofed GUC — proven
+// for real in TestIntegrationReadOnlyTxBlocksSpoofedWrite)
+// while plain WithTx does not.
+func TestWithTxReadOnlyBeginsReadOnlyTransaction(t *testing.T) {
+	db := newFakeDB(t)
+	setMembership(true, fakeProviderID, nil, "provider_admin")
+	err := WithTxReadOnly(context.Background(), db, fakeProviderClaims(), func(tx *sql.Tx) error { return nil })
+	if err != nil {
+		t.Fatalf("WithTxReadOnly: %v", err)
+	}
+	if !fakeRec.beginReadOnly {
+		t.Error("WithTxReadOnly did not begin a read-only transaction")
+	}
+
+	db2 := newFakeDB(t)
+	setMembership(true, fakeProviderID, nil, "provider_admin")
+	if err := WithTx(context.Background(), db2, fakeProviderClaims(), func(tx *sql.Tx) error { return nil }); err != nil {
+		t.Fatalf("WithTx: %v", err)
+	}
+	if fakeRec.beginReadOnly {
+		t.Error("plain WithTx began a read-only transaction, want read-write")
 	}
 }
