@@ -508,6 +508,38 @@ func TestNewVerifierValidation(t *testing.T) {
 	}
 }
 
+func TestClockSkewTolerance(t *testing.T) {
+	f := newFixture(t)
+	v := newVerifier(t, f) // NewVerifier applies the default 1m skew
+
+	// Expired 30s ago: within the default skew tolerance.
+	c := baseClaims()
+	c["exp"] = time.Now().Unix() - 30
+	token := signToken(t, rsaHeader("rsa-1"), c, rsaSigner(f.rsaKey))
+	if _, err := v.Verify(context.Background(), token); err != nil {
+		t.Fatalf("Verify(expired 30s ago, within skew) error: %v", err)
+	}
+
+	// nbf 30s in the future: within the default skew tolerance.
+	c = baseClaims()
+	c["nbf"] = time.Now().Unix() + 30
+	token = signToken(t, rsaHeader("rsa-1"), c, rsaSigner(f.rsaKey))
+	if _, err := v.Verify(context.Background(), token); err != nil {
+		t.Fatalf("Verify(nbf 30s ahead, within skew) error: %v", err)
+	}
+}
+
+func TestOversizedTokenRejected(t *testing.T) {
+	f := newFixture(t)
+	v := newVerifier(t, f)
+	token := signToken(t, rsaHeader("rsa-1"), baseClaims(), rsaSigner(f.rsaKey))
+	parts := strings.Split(token, ".")
+	oversized := parts[0] + "." + strings.Repeat("a", 20000) + "." + parts[2]
+	if _, err := v.Verify(context.Background(), oversized); !errors.Is(err, auth.ErrMalformedToken) {
+		t.Fatalf("oversized token: error = %v, want ErrMalformedToken", err)
+	}
+}
+
 func TestConfigFromEnv(t *testing.T) {
 	t.Setenv("OIDC_ISSUER", testIssuer)
 	t.Setenv("OIDC_AUDIENCE", testAudience)

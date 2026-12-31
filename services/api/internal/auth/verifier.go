@@ -119,11 +119,19 @@ func NewVerifier(cfg Config, httpClient *http.Client) (*Verifier, error) {
 	}, nil
 }
 
+// maxTokenSize bounds token length. Real access tokens are far
+// smaller; rejecting oversized input before any decoding keeps
+// malformed or hostile tokens cheap to drop.
+const maxTokenSize = 16 << 10
+
 // Verify fully verifies token and returns its claims. On any
 // failure it returns nil claims and an error wrapping one of the
 // Err* values above. Claims are checked only after the signature
 // has passed, so nothing in an unverified payload is ever trusted.
 func (v *Verifier) Verify(ctx context.Context, token string) (*Claims, error) {
+	if len(token) > maxTokenSize {
+		return nil, fmt.Errorf("%w: token exceeds %d bytes", ErrMalformedToken, maxTokenSize)
+	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil, fmt.Errorf("%w: want 3 segments, got %d", ErrMalformedToken, len(parts))
