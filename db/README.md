@@ -6,16 +6,13 @@ PostgreSQL schema for KubeService Report. Entities follow the Notion
 
 ## Layout
 
-- `migrations/000001_initial_schema.up.sql` — providers, customers,
-  users, clusters, audit_log + indexes + RLS policies + app role.
-- `migrations/000001_initial_schema.down.sql` — rollback (drops tables
-  and helper functions; the `kubeservice_app` role is kept because
-  roles are cluster-global).
+- `migrations/000001_initial_schema.{up,down}.sql` — providers,
+  customers, users, clusters, audit_log + indexes + RLS policies +
+  app role. Rollback drops tables and helper functions; the
+  `kubeservice_app` role is kept because roles are cluster-global.
 - `migrations/000002_audit_actor_fk.{up,down}.sql` — audit actor FK
   deletion policy: `ON DELETE SET NULL (actor_user_id)` only
   (superseded by 000008 RESTRICT).
-- `migrations/000008_audit_actor_restrict.{up,down}.sql` — actor FK
-  `ON DELETE RESTRICT` + strict append-only trigger (no carve-out).
 - `migrations/000003_customers_with_check.{up,down}.sql` — customers
   RLS `WITH CHECK` also enforces the customer scope.
 - `migrations/000004_viewer_role.{up,down}.sql` — SELECT-only
@@ -23,6 +20,15 @@ PostgreSQL schema for KubeService Report. Entities follow the Notion
 - `migrations/000005_viewer_membership.{up,down}.sql` — grants
   `kubeservice_viewer` TO `kubeservice_app` WITH SET TRUE,
   INHERIT FALSE so the backend can downgrade per request.
+- `migrations/000006_audit_trigger_id.{up,down}.sql` — audit trigger
+  compares every column including `id` before allowing the (then)
+  actor-null carve-out; the carve-out itself was removed by 000008.
+- `migrations/000007_audit_visibility.{up,down}.sql` — audit-log RLS:
+  customer-scoped sessions see only their own customer's rows;
+  provider-wide rows are provider-session only.
+- `migrations/000008_audit_actor_restrict.{up,down}.sql` — actor FK
+  `ON DELETE RESTRICT` + strict append-only trigger rejecting every
+  audit UPDATE/DELETE (no carve-out).
 - `tests/tenant_isolation.sql` — integration test proving provider
   isolation, customer scoping, blocked cross-tenant inserts, and
   append-only audit rows. Runs in one transaction, rolled back.
@@ -44,7 +50,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000006_audit_trigger_id
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000007_audit_visibility.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000008_audit_actor_restrict.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
-# rollback: apply the .down.sql files in reverse order (000007 -> 000001)
+# rollback: apply the .down.sql files in reverse order (000008 -> 000001)
 ```
 
 CI runs the same migration + test against a PostgreSQL 16 service

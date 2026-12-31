@@ -44,8 +44,9 @@ Next milestone: **Authentication and multi-tenancy** (KUB-9 OIDC/RBAC, KUB-10 au
 Completed:
 - Repository foundation (KUB-5), CI + branch protection (KUB-6),
   Docker + Helm groundwork (KUB-7), PostgreSQL tenant schema (KUB-8),
-  KUB-37/KUB-38 security corrections (audit tests/FK/RLS writes, viewer
-  role, SET ROLE membership, audit visibility).
+  KUB-37/KUB-38/KUB-39 security corrections (audit tests/FK/RLS writes,
+  viewer role, SET ROLE membership, audit visibility, audit actor
+  RESTRICT + strict append-only trigger).
 
 Not built yet:
 - Frontend application (Next.js/TS dashboard) — `app/` is scaffold only.
