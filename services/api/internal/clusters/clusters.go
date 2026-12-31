@@ -71,6 +71,13 @@ func NewHandler(db *sql.DB) *Handler {
 	return &Handler{db: db}
 }
 
+// ServeHTTP makes Handler an http.Handler so it can sit
+// directly behind authz.Require. It serves the tenant-scoped
+// cluster listing (see List).
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.List(w, r)
+}
+
 // List handles GET /api/v1/clusters: the caller's tenant-scoped
 // clusters as JSON. Mount it behind auth.Middleware and
 // authz.Require(authz.PermissionReportsRead); register it with

@@ -2,19 +2,27 @@
 // public infrastructure health; every other route requires a
 // verified OIDC bearer token (KUB-40 middleware over the KUB-41
 // verifier) and then a role-based permission check (KUB-42
-// authz.Require) before any handler runs. Database work, when
-// routes gain it, must go through internal/tenanttx (KUB-43,
-// hardened by KUB-44); this binary opens no database yet.
+// authz.Require) before any handler runs. Database access goes
+// through the PostgreSQL pool opened from DATABASE_URL (the
+// restricted kubeservice_app runtime DSN) and every query runs
+// inside internal/tenanttx (KUB-43, hardened by KUB-44/KUB-47);
+// handlers never query the pool directly.
 package main
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"log"
 	"net/http"
 	"os"
+	"time"
+
+	_ "github.com/lib/pq"
 
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/auth"
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/authz"
+	"github.com/hamadalikhan8770/kubernets/services/api/internal/clusters"
 )
 
 func main() {
@@ -23,12 +31,18 @@ func main() {
 		port = "8080"
 	}
 	verifier := loadVerifier()
-	if verifier == nil {
-		log.Printf("kubeservice-api listening on :%s (OIDC not configured; protected routes fail closed)", port)
-	} else {
-		log.Printf("kubeservice-api listening on :%s (OIDC bearer auth enabled)", port)
+	db := loadDB()
+	switch {
+	case verifier == nil && db == nil:
+		log.Printf("kubeservice-api listening on :%s (OIDC and database not configured; protected/database routes fail closed)", port)
+	case verifier == nil:
+		log.Printf("kubeservice-api listening on :%s (OIDC not configured; database pool open; protected routes fail closed)", port)
+	case db == nil:
+		log.Printf("kubeservice-api listening on :%s (OIDC bearer auth enabled; database not configured; database routes fail closed)", port)
+	default:
+		log.Printf("kubeservice-api listening on :%s (OIDC bearer auth and database pool enabled)", port)
 	}
-	log.Fatal(http.ListenAndServe(":"+port, newHandler(verifier)))
+	log.Fatal(http.ListenAndServe(":"+port, newHandler(verifier, db)))
 }
 
 // loadVerifier builds the token verifier from OIDC_* environment

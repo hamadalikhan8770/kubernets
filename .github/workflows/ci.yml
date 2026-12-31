@@ -223,7 +223,7 @@ jobs:
       - name: Vet integration tests
         run: |
           set +e
-          go vet -tags=integration ./services/api/internal/tenanttx/... > /tmp/vet.log 2>&1
+          go vet -tags=integration ./services/api/internal/tenanttx/... ./services/api/internal/clusters/... > /tmp/vet.log 2>&1
           code=$?
           cat /tmp/vet.log
           grep -E '\.go:[0-9]+:' /tmp/vet.log | while IFS= read -r line; do echo "::error::$line"; done

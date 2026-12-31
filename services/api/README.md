@@ -4,7 +4,9 @@ Go HTTP API for KubeService Report. Structure: `cmd/server/`
 (entrypoint + routing), `internal/auth/` (OIDC token verification
 and bearer authentication middleware), `internal/authz/`
 (centralized role-based authorization), `internal/tenanttx/`
-(PostgreSQL tenant-context transactions from verified claims).
+(PostgreSQL tenant-context transactions from verified claims),
+`internal/clusters/` (first database-backed resource:
+tenant-scoped read-only cluster listing).
 
 ## Endpoints
 
@@ -18,6 +20,23 @@ and bearer authentication middleware), `internal/authz/`
   `customer_id`, `role`). A valid token with an unknown role gets
   a generic 403. Minimal protected surface until real resources
   land.
+- `GET /api/v1/clusters` — protected, read-only (KUB-49 Phase 1).
+  Requires a valid OIDC bearer token guarded by
+  `authz.Require(authz.PermissionReportsRead)` (all three known
+  roles hold `reports.read`; tenant *scope* is enforced by
+  `tenanttx.WithTxReadOnly` + forced RLS, not by the permission).
+  Returns `{"clusters":[{id,provider_id,customer_id,name,kube_version,region,status}, ...]}`
+  in deterministic order (name, then id); `kube_version`/`region`
+  are `null` when unset, and an empty tenant yields
+  `{"clusters":[]}`. Provider roles see their whole provider;
+  `customer_viewer` sees only its own customer's clusters.
+  Non-GET methods answer 405. Unauthenticated → generic 401;
+  unknown role → generic 403; valid token with no provisioned
+  user row → generic 500 (fail-closed, no data leaked); no
+  `DATABASE_URL` configured → generic 503 while `/healthz` and
+  `/api/v1/me` keep working. All SQL is one fixed parameterized
+  statement inside a read-only tenant transaction — see the
+  tenant-context limitation below before relying on it.
 
 ## Authentication (KUB-41 verification + KUB-40 middleware)
 
@@ -73,16 +92,17 @@ of each row):
 `data.write` is a recorded least-privilege **assumption** (not
 an approved product requirement): future remediation-tracking
 mutations are operator actions under separation of duties, and
-viewers stay read-only. No `reports.read` / `provider.administer`
-/ `data.write` routes exist yet — the permissions are defined
-and middleware-tested now so future handlers enforce them from
-day one; only `/api/v1/me` is guarded today (no placeholder
-endpoints). Permissions control *capability*; tenant *scope*
-(provider-wide vs own-customer) remains enforced by
-`tenanttx.WithTx` + RLS (KUB-43/44), and the database-level
-`kubeservice_viewer` role remains the viewer's read-only
-backstop. Database-backed handlers must use `tenanttx.WithTx`
-with the verified claims — never raw queries.
+viewers stay read-only. No routes use `provider.administer` or
+`data.write` yet; `GET /api/v1/clusters` is guarded by
+`reports.read` since KUB-49 (all known roles hold it, so it acts
+as the authenticated-known-role gate there). Permissions control
+*capability*; tenant *scope* (provider-wide vs own-customer)
+remains enforced by `tenanttx.WithTx`/`WithTxReadOnly` + RLS
+(KUB-43/44/47), and the database-level `kubeservice_viewer` role
+remains the viewer's read-only backstop. Database-backed
+handlers must use `tenanttx.WithTx` (writes) or
+`tenanttx.WithTxReadOnly` (reads) with the verified claims —
+never raw queries.
 
 ## PostgreSQL tenant context (KUB-43)
 
