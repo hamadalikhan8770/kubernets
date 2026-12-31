@@ -245,22 +245,16 @@ func TestIntegrationViewerScopeAndReadOnly(t *testing.T) {
 	}
 
 	// Database-level read-only: even a correct-tenant INSERT
-	// must be denied by privileges, not just by RLS.
+	// must be denied by privileges, not just by RLS. (Own
+	// transaction: a failed statement aborts its transaction.)
 	err = tenanttx.WithTx(ctx, app, itViewerClaims(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx,
 			"INSERT INTO clusters (id, provider_id, customer_id, name) VALUES ($1, $2, $3, 'viewer-write')",
 			"dddddddd-dddd-4ddd-8ddd-dddddddddddd", itProvider1, itCustomer1a)
-		if err == nil {
-			t.Error("viewer INSERT unexpectedly succeeded")
-			return nil
-		}
-		if !strings.Contains(err.Error(), "permission denied") {
-			t.Errorf("viewer INSERT error = %v, want permission denied", err)
-		}
-		return nil
+		return err
 	})
-	if err != nil {
-		t.Fatalf("WithTx viewer write attempt: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("viewer INSERT error = %v, want permission denied", err)
 	}
 }
 
@@ -269,40 +263,55 @@ func TestIntegrationCrossTenantWriteRejected(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
+	// Each rejected statement gets its own transaction: in
+	// PostgreSQL a failed statement aborts the transaction, so
+	// a further statement in the same tx would only see 25P02.
 	err := tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx,
+		_, err := tx.ExecContext(ctx,
 			"INSERT INTO clusters (id, provider_id, customer_id, name) VALUES ($1, $2, $3, 'cross-tenant')",
-			"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", itProvider2, itCustomer2); err == nil {
-			t.Error("cross-tenant cluster INSERT unexpectedly succeeded")
-		} else if !strings.Contains(err.Error(), "row-level security") {
-			t.Errorf("cross-tenant INSERT error = %v, want RLS violation", err)
-		}
+			"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", itProvider2, itCustomer2)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "row-level security") {
+		t.Errorf("cross-tenant cluster INSERT error = %v, want RLS violation", err)
+	}
 
-		if _, err := tx.ExecContext(ctx,
+	err = tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx,
 			"INSERT INTO customers (id, provider_id, name) VALUES ($1, $2, 'cross-tenant')",
-			"ffffffff-ffff-4fff-8fff-ffffffffffff", itProvider2); err == nil {
-			t.Error("cross-tenant customer INSERT unexpectedly succeeded")
-		} else if !strings.Contains(err.Error(), "row-level security") {
-			t.Errorf("cross-tenant customer INSERT error = %v, want RLS violation", err)
-		}
+			"ffffffff-ffff-4fff-8fff-ffffffffffff", itProvider2)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "row-level security") {
+		t.Errorf("cross-tenant customer INSERT error = %v, want RLS violation", err)
+	}
 
+	err = tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, "UPDATE clusters SET name = 'hacked' WHERE id = $1", fx.cluster3)
 		if err != nil {
-			t.Errorf("cross-tenant UPDATE errored (want invisible no-op): %v", err)
-		} else if n, _ := res.RowsAffected(); n != 0 {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 0 {
 			t.Errorf("cross-tenant UPDATE affected %d rows, want 0", n)
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithTx cross-tenant UPDATE: %v", err)
+	}
 
-		res, err = tx.ExecContext(ctx, "DELETE FROM clusters WHERE id = $1", fx.cluster3)
+	err = tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, "DELETE FROM clusters WHERE id = $1", fx.cluster3)
 		if err != nil {
-			t.Errorf("cross-tenant DELETE errored (want invisible no-op): %v", err)
-		} else if n, _ := res.RowsAffected(); n != 0 {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 0 {
 			t.Errorf("cross-tenant DELETE affected %d rows, want 0", n)
 		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("WithTx cross-tenant writes: %v", err)
+		t.Fatalf("WithTx cross-tenant DELETE: %v", err)
 	}
 
 	var name string
@@ -537,38 +546,46 @@ func TestIntegrationAuditProtectionsIntact(t *testing.T) {
 		t.Fatal("audit INSERT returned empty id")
 	}
 
+	// Separate transactions per rejected statement (a failed
+	// statement aborts its transaction in PostgreSQL). kubeservice_app
+	// holds no UPDATE/DELETE grant on audit_log, so mutations are
+	// denied at privilege level before the append-only trigger is
+	// reached (the trigger itself is covered by
+	// db/tests/tenant_isolation.sql under an owner session).
 	err = tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "UPDATE audit_log SET action = 'tampered' WHERE id = $1", auditID); err == nil {
-			t.Error("audit UPDATE unexpectedly succeeded")
-		} else if !strings.Contains(err.Error(), "append-only") {
-			t.Errorf("audit UPDATE error = %v, want append-only rejection", err)
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM audit_log WHERE id = $1", auditID); err == nil {
-			t.Error("audit DELETE unexpectedly succeeded")
-		} else if !strings.Contains(err.Error(), "append-only") {
-			t.Errorf("audit DELETE error = %v, want append-only rejection", err)
-		}
-		return nil
+		_, err := tx.ExecContext(ctx, "UPDATE audit_log SET action = 'tampered' WHERE id = $1", auditID)
+		return err
 	})
-	if err != nil {
-		t.Fatalf("WithTx audit mutation attempts: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("audit UPDATE error = %v, want permission denied", err)
+	}
+
+	err = tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "DELETE FROM audit_log WHERE id = $1", auditID)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("audit DELETE error = %v, want permission denied", err)
 	}
 
 	err = tenanttx.WithTx(ctx, app, itViewerClaims(), func(tx *sql.Tx) error {
 		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM audit_log WHERE action = 'it.test'"); n != 1 {
 			t.Errorf("viewer audit rows visible = %d, want 1", n)
 		}
-		if _, err := tx.ExecContext(ctx,
-			"INSERT INTO audit_log (provider_id, actor_user_id, action) VALUES ($1, $2, 'viewer.write')",
-			itProvider1, itViewerUser); err == nil {
-			t.Error("viewer audit INSERT unexpectedly succeeded")
-		} else if !strings.Contains(err.Error(), "permission denied") {
-			t.Errorf("viewer audit INSERT error = %v, want permission denied", err)
-		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("WithTx viewer audit: %v", err)
+		t.Fatalf("WithTx viewer audit read: %v", err)
+	}
+
+	err = tenanttx.WithTx(ctx, app, itViewerClaims(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx,
+			"INSERT INTO audit_log (provider_id, actor_user_id, action) VALUES ($1, $2, 'viewer.write')",
+			itProvider1, itViewerUser)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("viewer audit INSERT error = %v, want permission denied", err)
 	}
 }
 
