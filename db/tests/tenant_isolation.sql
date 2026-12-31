@@ -252,7 +252,10 @@ RESET ROLE;
 -- authorization to kubeservice_app so SET ROLE is checked against real
 -- membership (migration 000005), not superuser bypass. This section must
 -- stay last: a non-superuser cannot switch session authorization back
--- inside this psql session. Tenant GUCs from section 8 remain in effect.
+-- inside this psql session. Tenant GUCs are set explicitly here so this
+-- section does not depend on state left by earlier sections.
+SET LOCAL app.provider_id = '11111111-1111-1111-1111-111111111111';
+SET LOCAL app.customer_id = 'a1111111-1111-1111-1111-111111111111';
 SET SESSION AUTHORIZATION kubeservice_app;
 DO $$
 BEGIN
