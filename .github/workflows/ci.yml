@@ -82,3 +82,35 @@ jobs:
         run: helm lint deploy/helm/kubeservice-collector
       - name: Render chart (template validation, no cluster)
         run: helm template test deploy/helm/kubeservice-collector
+
+  db-migrations:
+    name: DB migrations + tenant isolation
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kubeservice_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d kubeservice_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: kubeservice_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply migrations on empty Postgres
+        run: psql -v ON_ERROR_STOP=1 -f db/migrations/000001_initial_schema.up.sql
+      - name: Run tenant-isolation integration test
+        run: psql -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
+      - name: Roll back and re-apply cleanly
+        run: |
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000001_initial_schema.down.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000001_initial_schema.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql

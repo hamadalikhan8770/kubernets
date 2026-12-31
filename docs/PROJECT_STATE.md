@@ -11,20 +11,23 @@ validation. Pricing is **provisional** and must not block development
 require explicit user approval.
 
 ## Current milestone
-**Repository and engineering foundation** — KUB-5 → KUB-6 → KUB-7.
+**Repository and engineering foundation** — KUB-5 → KUB-6 → KUB-7 → KUB-8 (tenant schema).
 
 ## Issue status
 | Issue | Title | Status |
 |---|---|---|
 | KUB-2 | Validate target customer segment and personas | Done (decision recorded; interviews waived) |
 | KUB-5 | Scaffold public repo structure (feature branch + PR) | Done — PR #1 squash-merged, merge commit 7a1e666 |
-| KUB-6 | CI/CD: lint, test, build, scan + branch protection | In Progress — stage 1 merged (PR #2, da40d16; run 53012968061 all jobs success); branch protection needs owner (API 403) |
+| KUB-6 | CI/CD: lint, test, build, scan + branch protection | Done — PR #2 merged (da40d16, run 53012968061); branch protection verified 2026-12-31 (main protected=true; six required checks registered by owner) |
 | KUB-7 | Docker + Helm groundwork | Done — PR #3; CI run 53014194255 all 6 jobs pass (docker build api+collector, helm lint/template, govulncheck on Go 1.26, structure, gitleaks, npm-audit self-skip); live kind install not performed (no cluster env in sandbox) |
+| KUB-8 | Provider/customer/user model + tenant-scoped schema | In Progress — PostgreSQL migration (providers/customers/users/clusters/audit_log, RLS) + tenant-isolation integration test via CI db-migrations job |
 
 ## What exists now
 - Monorepo scaffold: `app/`, `services/api/`, `services/collector/`,
   `deploy/{helm,docker}/`, `.github/workflows/`, `docs/`, `scripts/`
-  (directory placeholders + per-area README; **no application code yet**).
+  (per-area README; minimal Go entrypoints exist from KUB-7).
+- Database: `db/migrations/` + `db/tests/tenant_isolation.sql` (KUB-8)
+  — initial tenant schema with forced RLS; see `db/README.md`.
 - Root docs: `AGENTS.md`, `MASTER_AGENT_PROMPT.md`, `SECURITY.md`,
   `README.md`, `.gitignore`, `.env.example`.
 - Test: `./scripts/check-structure.sh` (structure + required docs + ignore rules).
@@ -37,6 +40,9 @@ Modules 2–5 → integration → authZ → hardening/production.
 ## Commands
 ```bash
 ./scripts/check-structure.sh        # run after any structure change
+# DB (needs local Postgres; see db/README.md):
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000001_initial_schema.up.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
 cp .env.example .env                # local dev only, never commit .env
 git status                          # check before committing
 ```

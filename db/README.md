@@ -1,0 +1,52 @@
+# Database (KUB-8)
+
+PostgreSQL schema for KubeService Report. Entities follow the Notion
+"Database Architecture & Data Model" page; every tenant row carries
+`provider_id` (and `customer_id` where applicable).
+
+## Layout
+
+- `migrations/000001_initial_schema.up.sql` — providers, customers,
+  users, clusters, audit_log + indexes + RLS policies + app role.
+- `migrations/000001_initial_schema.down.sql` — rollback (drops tables
+  and helper functions; the `kubeservice_app` role is kept because
+  roles are cluster-global).
+- `tests/tenant_isolation.sql` — integration test proving provider
+  isolation, customer scoping, blocked cross-tenant inserts, and
+  append-only audit rows. Runs in one transaction, rolled back.
+
+## Local usage
+
+Start PostgreSQL from the repo root, then apply as the DB owner
+(the compose user `kubeservice`):
+
+```bash
+docker compose up -d postgres
+export DATABASE_URL='postgres://kubeservice:change-me-local-only@localhost:5432/kubeservice?sslmode=disable'
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000001_initial_schema.up.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
+# rollback: psql "$DATABASE_URL" -f db/migrations/000001_initial_schema.down.sql
+```
+
+CI runs the same migration + test against a PostgreSQL 16 service
+container (job `DB migrations + tenant isolation`), including a
+rollback-and-reapply pass.
+
+## Tenant isolation model
+
+- RLS is enabled and forced on all tenant tables; policies are
+  **fail-closed** — with no tenant context, queries return 0 rows.
+- The backend must set, per request/transaction:
+  `SET LOCAL app.provider_id = '<uuid>'` and, for customer-scoped
+  sessions, `SET LOCAL app.customer_id = '<uuid>'`.
+- Runtime DB access uses the `kubeservice_app` role (created by the
+  migration, NOLOGIN in local dev; deployment provisions LOGIN).
+- Composite foreign keys `(customer_id, provider_id)` make
+  cross-provider linkage impossible even for privileged writers.
+- `audit_log` is append-only: the app role has no UPDATE/DELETE
+  grant and a trigger rejects mutations for everyone else.
+
+## Not in this slice
+
+OIDC login + token claims (KUB-9), audit-writing middleware (KUB-10),
+snapshot/finding/report tables (collector + module issues).
