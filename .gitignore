@@ -1,0 +1,48 @@
+# Dependencies / build output
+node_modules/
+.next/
+dist/
+build/
+out/
+target/
+vendor/
+*.test
+coverage/
+htmlcov/
+__pycache__/
+*.pyc
+
+# Go
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Local environment & secrets — NEVER commit credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+kubeconfig
+.kube/
+**/kubeconfig
+*credentials*
+secrets/
+*.local
+
+# Docker / local data
+.docker/
+docker-data/
+postgres-data/
+
+# Tooling / OS / editor
+.cache/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+tmp/

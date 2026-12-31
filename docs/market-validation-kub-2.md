@@ -26,3 +26,7 @@ Per-provider tier by connected customer-clusters (Starter ≤10 / Growth ≤50 /
 - Analyst TAM figures used directionally only (scopes conflict).
 
 Full evidence, competitor notes, interview script/pass-bar and sign-off checklist: see Notion page above.
+
+## Update 2026-12-31 — product decision
+User approved START DEVELOPMENT. Interviews WAIVED (not completed validation).
+Pricing provisional, does not block development. See docs/PROJECT_STATE.md.
