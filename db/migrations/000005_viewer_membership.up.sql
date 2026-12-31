@@ -1,0 +1,11 @@
+-- KUB-38 Finding 1: role membership for per-request downgrade.
+-- The backend connects as kubeservice_app (LOGIN provisioned by
+-- deployment) and, for customer_viewer sessions, runs
+-- SET LOCAL ROLE kubeservice_viewer inside the request transaction.
+-- That requires membership with the SET permission:
+--   WITH SET TRUE     -> kubeservice_app may SET ROLE kubeservice_viewer
+--   WITH INHERIT FALSE -> kubeservice_app does NOT silently inherit
+--                         viewer privileges; the downgrade is explicit
+--                         per transaction (RESET ROLE restores app).
+-- No reverse membership: kubeservice_viewer gains no app privileges.
+GRANT kubeservice_viewer TO kubeservice_app WITH SET TRUE, INHERIT FALSE;

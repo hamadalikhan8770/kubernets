@@ -213,6 +213,46 @@ SELECT pg_temp.expect_blocked(
     'viewer provider-level UPDATE providers', false);
 
 RESET ROLE;
+
+-- 9) Genuine non-superuser session (KUB-38 Finding 1): switch SESSION
+-- authorization to kubeservice_app so SET ROLE is checked against real
+-- membership (migration 000005), not superuser bypass. This section must
+-- stay last: a non-superuser cannot switch session authorization back
+-- inside this psql session. Tenant GUCs from section 8 remain in effect.
+SET SESSION AUTHORIZATION kubeservice_app;
+DO $$
+BEGIN
+    IF session_user::text <> 'kubeservice_app' THEN
+        RAISE EXCEPTION 'FAIL: session_user must be kubeservice_app, got %', session_user;
+    END IF;
+    IF (SELECT rolsuper FROM pg_roles WHERE rolname = session_user::text) THEN
+        RAISE EXCEPTION 'FAIL: session_user must not be superuser (test would prove nothing)';
+    END IF;
+END $$;
+SET LOCAL ROLE kubeservice_viewer;
+DO $$
+BEGIN
+    IF CURRENT_USER::text <> 'kubeservice_viewer' THEN
+        RAISE EXCEPTION 'FAIL: SET ROLE kubeservice_viewer did not take effect';
+    END IF;
+    IF (SELECT count(*) FROM clusters) <> 1 THEN
+        RAISE EXCEPTION 'FAIL: non-superuser viewer session must read its own 1 cluster';
+    END IF;
+END $$;
+SELECT pg_temp.expect_blocked(
+    $q$INSERT INTO clusters (provider_id, customer_id, name)
+       VALUES ('11111111-1111-1111-1111-111111111111', 'a1111111-1111-1111-1111-111111111111', 'session-viewer-evil')$q$,
+    'non-superuser session: viewer INSERT denied', false);
+RESET ROLE;
+DO $$
+BEGIN
+    IF CURRENT_USER::text <> 'kubeservice_app' THEN
+        RAISE EXCEPTION 'FAIL: RESET ROLE must restore kubeservice_app';
+    END IF;
+END $$;
+INSERT INTO clusters (provider_id, customer_id, name)
+VALUES ('11111111-1111-1111-1111-111111111111', 'a1111111-1111-1111-1111-111111111111', 'session-app-ok');
+
 ROLLBACK;
 
 \echo 'tenant_isolation: PASS'

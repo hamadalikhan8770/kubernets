@@ -111,10 +111,12 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f db/migrations/000002_audit_actor_fk.up.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000003_customers_with_check.up.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000004_viewer_role.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000005_viewer_membership.up.sql
       - name: Run tenant-isolation integration test
         run: psql -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
       - name: Roll back and re-apply cleanly
         run: |
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000005_viewer_membership.down.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000004_viewer_role.down.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000003_customers_with_check.down.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000002_audit_actor_fk.down.sql
@@ -123,4 +125,5 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f db/migrations/000002_audit_actor_fk.up.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000003_customers_with_check.up.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000004_viewer_role.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000005_viewer_membership.up.sql
           psql -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
