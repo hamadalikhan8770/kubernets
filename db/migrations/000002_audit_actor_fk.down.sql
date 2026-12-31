@@ -7,3 +7,11 @@ ALTER TABLE audit_log ADD CONSTRAINT audit_log_actor_user_id_provider_id_fkey
     FOREIGN KEY (actor_user_id, provider_id)
     REFERENCES users(id, provider_id)
     ON DELETE SET NULL;
+
+-- Restore the original strict trigger (no FK carve-out).
+CREATE OR REPLACE FUNCTION reject_audit_mutation() RETURNS trigger
+    LANGUAGE plpgsql AS
+$$
+BEGIN
+    RAISE EXCEPTION 'audit_log is append-only: % is not allowed', TG_OP;
+END $$;

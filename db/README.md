@@ -50,7 +50,9 @@ rollback-and-reapply pass.
   grant and a trigger rejects mutations for everyone else.
 - Deleting a user nulls `audit_log.actor_user_id` only (column-specific
   `SET NULL`); audit rows and their `provider_id` survive, and
-  `actor_email` remains as the historical write-time snapshot.
+  `actor_email` remains as the historical write-time snapshot. The
+  append-only trigger carves out exactly this system update (only
+  `actor_user_id -> NULL`, all other columns unchanged).
 
 ## Not in this slice
 
