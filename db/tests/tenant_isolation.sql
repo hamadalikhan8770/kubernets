@@ -14,7 +14,7 @@ BEGIN;
 --     helper (regression guard against the old false-positive pattern where
 --     the test's own P0001 raise was caught by WHEN raise_exception);
 --   * any other database error -> propagates and fails the test.
-CREATE OR REPLACE FUNCTION pg_temp.expect_blocked(p_sql text, p_desc text, p_expect_append_only boolean DEFAULT false)
+CREATE OR REPLACE FUNCTION pg_temp.expect_blocked(p_sql text, p_desc text, p_expect_append_only boolean DEFAULT false, p_expect_fk boolean DEFAULT false)
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE v_blocked boolean := false;
 BEGIN
@@ -25,6 +25,12 @@ BEGIN
             v_blocked := true;
         WHEN raise_exception THEN
             IF p_expect_append_only AND SQLERRM LIKE 'audit_log is append-only%' THEN
+                v_blocked := true;
+            ELSE
+                RAISE;
+            END IF;
+        WHEN foreign_key_violation THEN
+            IF p_expect_fk THEN
                 v_blocked := true;
             ELSE
                 RAISE;
@@ -167,20 +173,35 @@ SELECT pg_temp.expect_blocked(
     $q$UPDATE audit_log SET id = gen_random_uuid(), actor_user_id = NULL
        WHERE provider_id = '11111111-1111-1111-1111-111111111111' AND actor_user_id IS NOT NULL$q$,
     'privileged UPDATE audit_log id+actor (carve-out abuse)', true);
+-- Direct actor erasure (KUB-39 Finding 1): a privileged UPDATE that ONLY
+-- nulls actor_user_id must be rejected. Under the old carve-out this
+-- statement SUCCEEDED, so this test fails against the old design.
+SELECT pg_temp.expect_blocked(
+    $q$UPDATE audit_log SET actor_user_id = NULL WHERE actor_user_id IS NOT NULL$q$,
+    'privileged UPDATE audit_log actor-null only (no carve-out)', true);
 
--- 7) Deleting an actor user nulls ONLY actor_user_id (KUB-37 Finding 2):
--- audit rows survive with provider_id intact and no dangling actor link.
-DELETE FROM users WHERE id = 'b1111111-1111-1111-1111-111111111111';
+-- 7) Actor retention (KUB-39 Finding 1): DELETE of a user WITH audit
+-- history is rejected by FK RESTRICT (23503) and audit rows keep their
+-- actor attribution. The old SET NULL design deleted the user and nulled
+-- the actor, so this test fails against the old design. Lifecycle for
+-- users with history = disable/anonymize, never hard-delete.
+SELECT pg_temp.expect_blocked(
+    $q$DELETE FROM users WHERE id = 'b1111111-1111-1111-1111-111111111111'$q$,
+    'DELETE user with audit history (FK RESTRICT)', false, true);
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM audit_log WHERE actor_user_id = 'b1111111-1111-1111-1111-111111111111') THEN
-        RAISE EXCEPTION 'FAIL: audit rows still reference deleted actor user';
+    IF (SELECT count(*) FROM audit_log WHERE actor_user_id = 'b1111111-1111-1111-1111-111111111111') < 1 THEN
+        RAISE EXCEPTION 'FAIL: audit rows must retain actor attribution';
     END IF;
-    IF (SELECT count(*) FROM audit_log WHERE provider_id = '11111111-1111-1111-1111-111111111111') < 2 THEN
-        RAISE EXCEPTION 'FAIL: P1 audit rows must survive actor deletion';
-    END IF;
-    IF EXISTS (SELECT 1 FROM audit_log WHERE provider_id = '11111111-1111-1111-1111-111111111111' AND actor_user_id IS NOT NULL) THEN
-        RAISE EXCEPTION 'FAIL: P1 audit rows must have actor_user_id nulled';
+END $$;
+-- Boundary positive: a user WITHOUT audit rows can still be hard-deleted.
+INSERT INTO users (id, provider_id, email, role)
+VALUES ('b9999999-9999-9999-9999-999999999999', '11111111-1111-1111-1111-111111111111', 'temp@p1.example', 'provider_operator');
+DELETE FROM users WHERE id = 'b9999999-9999-9999-9999-999999999999';
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM users WHERE id = 'b9999999-9999-9999-9999-999999999999') THEN
+        RAISE EXCEPTION 'FAIL: user without audit history must be deletable';
     END IF;
 END $$;
 

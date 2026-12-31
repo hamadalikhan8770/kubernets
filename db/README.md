@@ -12,7 +12,10 @@ PostgreSQL schema for KubeService Report. Entities follow the Notion
   and helper functions; the `kubeservice_app` role is kept because
   roles are cluster-global).
 - `migrations/000002_audit_actor_fk.{up,down}.sql` — audit actor FK
-  deletion policy: `ON DELETE SET NULL (actor_user_id)` only.
+  deletion policy: `ON DELETE SET NULL (actor_user_id)` only
+  (superseded by 000008 RESTRICT).
+- `migrations/000008_audit_actor_restrict.{up,down}.sql` — actor FK
+  `ON DELETE RESTRICT` + strict append-only trigger (no carve-out).
 - `migrations/000003_customers_with_check.{up,down}.sql` — customers
   RLS `WITH CHECK` also enforces the customer scope.
 - `migrations/000004_viewer_role.{up,down}.sql` — SELECT-only
@@ -39,6 +42,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000004_viewer_role.up.s
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000005_viewer_membership.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000006_audit_trigger_id.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000007_audit_visibility.up.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000008_audit_actor_restrict.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
 # rollback: apply the .down.sql files in reverse order (000007 -> 000001)
 ```
@@ -66,11 +70,11 @@ rollback-and-reapply pass.
   cross-provider linkage impossible even for privileged writers.
 - `audit_log` is append-only: the app role has no UPDATE/DELETE
   grant and a trigger rejects mutations for everyone else.
-- Deleting a user nulls `audit_log.actor_user_id` only (column-specific
-  `SET NULL`); audit rows and their `provider_id` survive, and
-  `actor_email` remains as the historical write-time snapshot. The
-  append-only trigger carves out exactly this system update (only
-  `actor_user_id -> NULL`, all other columns unchanged).
+- Users with audit history cannot be hard-deleted (`ON DELETE RESTRICT`,
+  migration 000008); their lifecycle is disable/anonymize, never DELETE.
+  The append-only trigger rejects every audit UPDATE/DELETE — there is
+  no actor-nulling carve-out. (Superuser/owner DDL remains trusted;
+  the guarantee is DML-level for app/operator roles.)
 - Audit visibility: customer-scoped sessions see only their own
   customer's rows; provider-wide (`customer_id IS NULL`) audit rows
   are provider-session only (migration 000007).
