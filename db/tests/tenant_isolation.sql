@@ -220,6 +220,34 @@ SELECT pg_temp.expect_blocked(
 
 RESET ROLE;
 
+-- 8b) Audit visibility (KUB-38 Finding 3): customer-scoped sessions see
+-- ONLY their own customer's audit rows — not provider-wide (NULL
+-- customer) rows. Seed extra rows as superuser, then read as viewer.
+INSERT INTO audit_log (provider_id, customer_id, action) VALUES
+    ('11111111-1111-1111-1111-111111111111', NULL, 'provider.wide.event'),
+    ('11111111-1111-1111-1111-111111111111', 'a2222222-2222-2222-2222-222222222222', 'other.customer.event');
+SET LOCAL ROLE kubeservice_viewer;
+SET LOCAL app.provider_id = '11111111-1111-1111-1111-111111111111';
+SET LOCAL app.customer_id = 'a1111111-1111-1111-1111-111111111111';
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM audit_log WHERE action IN ('provider.wide.event', 'other.customer.event')) THEN
+        RAISE EXCEPTION 'FAIL: customer session leaked provider-wide/other-customer audit rows';
+    END IF;
+    IF (SELECT count(*) FROM audit_log) <> 1 THEN
+        RAISE EXCEPTION 'FAIL: customer session must see exactly its own 1 audit row, saw %', (SELECT count(*) FROM audit_log);
+    END IF;
+END $$;
+-- Provider context (no customer) still sees all provider audit rows.
+SET LOCAL app.customer_id = '';
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM audit_log) <> 4 THEN
+        RAISE EXCEPTION 'FAIL: provider session must see all 4 P1 audit rows, saw %', (SELECT count(*) FROM audit_log);
+    END IF;
+END $$;
+RESET ROLE;
+
 -- 9) Genuine non-superuser session (KUB-38 Finding 1): switch SESSION
 -- authorization to kubeservice_app so SET ROLE is checked against real
 -- membership (migration 000005), not superuser bypass. This section must

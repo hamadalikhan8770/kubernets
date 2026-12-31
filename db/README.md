@@ -38,6 +38,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000003_customers_with_c
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000004_viewer_role.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000005_viewer_membership.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000006_audit_trigger_id.up.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000007_audit_visibility.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
 # rollback: psql "$DATABASE_URL" -f db/migrations/000001_initial_schema.down.sql
 ```
@@ -70,6 +71,9 @@ rollback-and-reapply pass.
   `actor_email` remains as the historical write-time snapshot. The
   append-only trigger carves out exactly this system update (only
   `actor_user_id -> NULL`, all other columns unchanged).
+- Audit visibility: customer-scoped sessions see only their own
+  customer's rows; provider-wide (`customer_id IS NULL`) audit rows
+  are provider-session only (migration 000007).
 
 ## Not in this slice
 
