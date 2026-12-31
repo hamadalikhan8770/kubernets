@@ -1,0 +1,7 @@
+# Groundwork RBAC skeleton. The real least-privilege, read-only rules
+# (no Secret reads) land with the collector issue — see Notion
+# Kubernetes Collector Architecture. Kept intentionally minimal here.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-collector

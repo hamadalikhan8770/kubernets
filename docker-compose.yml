@@ -1,0 +1,33 @@
+# Local development only (KUB-7). Dashboard service joins when the
+# frontend foundation lands; until then: postgres + api + collector.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: kubeservice
+      POSTGRES_PASSWORD: change-me-local-only
+      POSTGRES_DB: kubeservice
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kubeservice"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  api:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    environment:
+      API_PORT: "8080"
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+  collector:
+    build:
+      context: .
+      dockerfile: services/collector/Dockerfile
+    environment:
+      COLLECTOR_MODE: groundwork

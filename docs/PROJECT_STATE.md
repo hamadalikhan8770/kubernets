@@ -18,8 +18,8 @@ require explicit user approval.
 |---|---|---|
 | KUB-2 | Validate target customer segment and personas | Done (decision recorded; interviews waived) |
 | KUB-5 | Scaffold public repo structure (feature branch + PR) | Done — PR #1 squash-merged, merge commit 7a1e666 |
-| KUB-6 | CI/CD: lint, test, build, scan + branch protection | In Progress — stage-1 workflow (structure + gitleaks; govulncheck/npm-audit self-skip until manifests exist); branch protection pending |
-| KUB-7 | Docker + Helm groundwork | Backlog (depends on KUB-5) |
+| KUB-6 | CI/CD: lint, test, build, scan + branch protection | In Progress — stage 1 merged (PR #2, da40d16; run 53012968061 all jobs success); branch protection needs owner (API 403) |
+| KUB-7 | Docker + Helm groundwork | In Progress — minimal Go entrypoints, Dockerfiles, compose (postgres+api+collector), Helm skeleton; validated via CI docker-build + helm jobs |
 
 ## What exists now
 - Monorepo scaffold: `app/`, `services/api/`, `services/collector/`,

@@ -55,3 +55,25 @@ jobs:
           else
             echo "SKIP: no app/package.json yet (frontend foundation issue will activate this job)."
           fi
+
+  docker-build:
+    name: Docker build (api + collector)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        run: docker build -f services/api/Dockerfile -t kubeservice-api:ci .
+      - name: Build collector image
+        run: docker build -f services/collector/Dockerfile -t kubeservice-collector:ci .
+
+  helm:
+    name: Helm lint + template (collector chart)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+      - name: Lint chart
+        run: helm lint deploy/helm/kubeservice-collector
+      - name: Render chart (template validation, no cluster)
+        run: helm template test deploy/helm/kubeservice-collector

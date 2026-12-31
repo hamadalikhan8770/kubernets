@@ -1,0 +1,7 @@
+image:
+  repository: kubeservice-collector
+  tag: "0.1.0-groundwork"
+  pullPolicy: IfNotPresent
+replicaCount: 1
+# Enrollment values (token/endpoint) are added by the collector issue.
+# No Secret contents are ever collected by this chart.
