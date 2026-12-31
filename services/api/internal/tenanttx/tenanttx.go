@@ -23,6 +23,21 @@
 // sessions explicitly clear app.customer_id to ” so no
 // session-level residue can narrow or widen scope.
 //
+// Security boundary (evaluated in KUB-45; see
+// docs/security-tenant-context-evaluation.md): the GUCs protect
+// against accidental missing tenant filters in trusted code,
+// and transaction-local settings prevent leakage between pooled
+// transactions. They do NOT make the tenant context immutable
+// against arbitrary SQL executing inside the transaction: any
+// statement running under kubeservice_app can call set_config
+// and redirect RLS scope for the rest of the transaction
+// (reproduced on real PostgreSQL — the GUC-spoof integration
+// tests assert this current behaviour).
+// Isolation against SQL injection therefore rests on never
+// interpolating untrusted input into SQL — parameterized
+// queries only — plus least-privilege grants. Do not claim
+// injection-resistant isolation from this mechanism.
+//
 // Identity mapping (recorded decision): the IdP-signed claims
 // (provider_id, customer_id, role) are authoritative after
 // verification — that is the documented KUB-9 design ("token

@@ -13,3 +13,25 @@ workspace owner.
   (enforced by .gitignore; secret scanning runs in CI from KUB-6 onward).
 - Use disposable local clusters for testing; never test against production
   clusters without explicit approval.
+
+## Tenant isolation security boundary (KUB-45 evaluation, 2026-12-31)
+
+PostgreSQL tenant isolation (KUB-43/KUB-44) carries tenant context in
+transaction-local GUCs (`app.provider_id` / `app.customer_id`) read by
+RLS policies. This protects against accidental cross-tenant access by
+trusted application code (a missing tenant filter fails closed: no
+context, no rows) and against connection-pool leakage between
+transactions. It does **not** protect against arbitrary SQL executing
+inside a tenant transaction: such SQL can change the GUCs with
+`set_config` and redirect RLS scope to another tenant. This was
+reproduced on PostgreSQL 16 — see `docs/security-tenant-context-evaluation.md`
+and the `TestIntegrationGUC*Spoof*` tests in
+`services/api/internal/tenanttx/`.
+
+Isolation against SQL injection therefore rests on application
+discipline, not on the GUCs: parameterized queries only (never
+string-built SQL), least-privilege database grants, and the planned
+commit-time GUC integrity tripwire (KUB-47). Do not claim
+injection-resistant tenant isolation for the current design. Viewer
+read-only behaviour is additionally enforced by database grants
+(SELECT-only `kubeservice_viewer` role), which a GUC change cannot widen.

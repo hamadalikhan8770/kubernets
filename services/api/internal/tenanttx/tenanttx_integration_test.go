@@ -774,3 +774,185 @@ func TestIntegrationProviderScopeWithPreseededSessionGUC(t *testing.T) {
 		t.Fatalf("WithTx provider with preseeded session GUC: %v", err)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// KUB-45 security evaluation: custom-GUC spoofability reproduction.
+//
+// The tests below run on a genuine kubeservice_app connection
+// against real PostgreSQL 16 and deliberately assert the CURRENT
+// behaviour of the KUB-43 design: tenant context lives in custom
+// GUCs (app.provider_id / app.customer_id), and arbitrary SQL
+// executing inside a valid tenanttx transaction can change those
+// GUCs and thereby redirect RLS scope to another tenant. These
+// tests PASS by demonstrating the limitation; they are the
+// reproducible evidence for docs/security-tenant-context-evaluation.md.
+// When the agreed hardening lands (KUB-47), flip these assertions
+// to expect denial and update the evaluation document. Until then
+// they protect against a silent behaviour change in either
+// direction: if the spoof stops working, or a legitimately scoped
+// transaction breaks, CI fails here first.
+// ---------------------------------------------------------------------------
+
+// TestIntegrationGUCProviderSpoofWithinTx proves scenario 3-4 of
+// the KUB-45 evaluation: inside a valid provider1 transaction,
+// transaction-local set_config changes app.provider_id, and
+// subsequent queries then read provider2 rows through RLS.
+func TestIntegrationGUCProviderSpoofWithinTx(t *testing.T) {
+	_, app, _ := itSetup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	err := tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		// Baseline (scenario 1): provider1 sees only its own clusters.
+		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM clusters"); n != 2 {
+			t.Errorf("baseline provider1 clusters = %d, want 2 (own tenant only)", n)
+		}
+		// Simulated injected SQL: redirect the tenant GUC mid-transaction.
+		if _, err := tx.ExecContext(ctx, "SELECT set_config('app.provider_id', $1, true)", itProvider2); err != nil {
+			return err
+		}
+		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM clusters"); n != 1 {
+			t.Errorf("after in-tx provider GUC spoof: clusters visible = %d, want 1 (provider2 via spoofed GUC)", n)
+		}
+		var name string
+		if err := tx.QueryRowContext(ctx, "SELECT name FROM clusters").Scan(&name); err != nil {
+			return err
+		}
+		if name != "cluster-2" {
+			t.Errorf("after spoof: visible cluster = %q, want cluster-2 (other provider)", name)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithTx provider1 with in-tx GUC spoof: %v", err)
+	}
+}
+
+// TestIntegrationGUCCustomerSpoofWithinTx proves the customer
+// variant on the viewer path: a customer_viewer transaction
+// (already downgraded to the SELECT-only kubeservice_viewer
+// role) can still change app.customer_id and read a sibling
+// customer's rows. It also pins the boundary that DOES hold:
+// spoofing the GUC grants no write privilege — the viewer's
+// SELECT-only grants still deny INSERT.
+func TestIntegrationGUCCustomerSpoofWithinTx(t *testing.T) {
+	_, app, _ := itSetup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	err := tenanttx.WithTx(ctx, app, itViewerClaims(), func(tx *sql.Tx) error {
+		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM clusters"); n != 1 {
+			t.Errorf("baseline viewer clusters = %d, want 1 (own customer only)", n)
+		}
+		if _, err := tx.ExecContext(ctx, "SELECT set_config('app.customer_id', $1, true)", itCustomer1b); err != nil {
+			return err
+		}
+		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM clusters"); n != 1 {
+			t.Errorf("after in-tx customer GUC spoof: clusters visible = %d, want 1 (sibling customer via spoofed GUC)", n)
+		}
+		var name string
+		if err := tx.QueryRowContext(ctx, "SELECT name FROM clusters").Scan(&name); err != nil {
+			return err
+		}
+		if name != "cluster-1b" {
+			t.Errorf("after spoof: visible cluster = %q, want cluster-1b (sibling customer)", name)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithTx viewer with in-tx GUC spoof: %v", err)
+	}
+
+	// Even with a spoofed customer GUC, the viewer's database
+	// grants remain SELECT-only: INSERT is still denied. The GUC
+	// controls RLS scope, not privileges.
+	err = tenanttx.WithTx(ctx, app, itViewerClaims(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "SELECT set_config('app.customer_id', $1, true)", itCustomer1b); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx,
+			"INSERT INTO clusters (id, provider_id, customer_id, name) VALUES ($1, $2, $3, 'viewer-spoof-write')",
+			"dddddddd-dddd-4ddd-8ddd-dddddddddddd", itProvider1, itCustomer1b)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("viewer INSERT after customer GUC spoof: err = %v, want permission denied (grants unchanged by GUC)", err)
+	}
+}
+
+// TestIntegrationGUCSessionSpoofPersistsOnPooledConnection
+// proves the session-level facet and the commit/rollback
+// behaviour (scenario 6): a session-level set_config inside a
+// committed transaction persists on the pooled backend, so raw
+// queries outside WithTx inherit the spoofed tenant — while
+// WithTx itself always overrides residue transaction-locally
+// (KUB-44), and a rolled-back transaction leaves neither
+// transaction-local nor session-level residue behind.
+func TestIntegrationGUCSessionSpoofPersistsOnPooledConnection(t *testing.T) {
+	_, app, _ := itSetup(t)
+	app.SetMaxOpenConns(1) // guarantee every statement hits one backend
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	rawSetProvider := func(value string) {
+		t.Helper()
+		if _, err := app.ExecContext(ctx, "SELECT set_config('app.provider_id', $1, false)", value); err != nil {
+			t.Fatalf("raw set_config provider: %v", err)
+		}
+	}
+	rawCount := func() int {
+		t.Helper()
+		var n int
+		if err := app.QueryRowContext(ctx, "SELECT count(*) FROM clusters").Scan(&n); err != nil {
+			t.Fatalf("raw cluster count: %v", err)
+		}
+		return n
+	}
+	rawSetProvider("")
+	defer rawSetProvider("")
+
+	// Session-level spoof inside a committed WithTx transaction.
+	err := tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "SELECT set_config('app.provider_id', $1, false)", itProvider2)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("WithTx session-level spoof commit: %v", err)
+	}
+	if n := rawCount(); n != 1 {
+		t.Errorf("raw query after committed session-level spoof: clusters = %d, want 1 (spoofed provider2 persisted on backend)", n)
+	}
+
+	// WithTx always sets both GUCs transaction-locally, so the
+	// next properly scoped transaction is unaffected by residue.
+	err = tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM clusters"); n != 2 {
+			t.Errorf("WithTx provider1 after session spoof: clusters = %d, want 2 (own tenant, residue overridden)", n)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithTx after session-level spoof: %v", err)
+	}
+
+	// Rollback facet: transaction-local spoof + error rollback
+	// leaves nothing behind for the next transaction.
+	err = tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "SELECT set_config('app.provider_id', $1, true)", itProvider2); err != nil {
+			return err
+		}
+		return errors.New("force rollback")
+	})
+	if err == nil {
+		t.Fatalf("WithTx force-rollback: err = nil, want the fn error")
+	}
+	err = tenanttx.WithTx(ctx, app, itAdmin1Claims(), func(tx *sql.Tx) error {
+		if n := itCountTx(t, ctx, tx, "SELECT count(*) FROM clusters"); n != 2 {
+			t.Errorf("WithTx provider1 after rolled-back spoof: clusters = %d, want 2 (no residue)", n)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithTx after rolled-back spoof: %v", err)
+	}
+}

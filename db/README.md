@@ -93,6 +93,16 @@ rollback-and-reapply pass.
   switching is enabled by membership
   `GRANT ... WITH SET TRUE, INHERIT FALSE` (migration 000005)
   and proven by non-superuser session tests.
+- **Security boundary (KUB-45 evaluation):** transaction-local
+  GUCs stop leakage *between* transactions and make trusted code
+  fail closed without tenant context, but any SQL running inside
+  the transaction can itself call `set_config` and redirect RLS
+  scope to another tenant (reproduced on PostgreSQL 16; see
+  `docs/security-tenant-context-evaluation.md` and the
+  `TestIntegrationGUC*Spoof*` tests). Treat arbitrary-SQL /
+  SQL-injection resistance as out of scope for this mechanism:
+  parameterized queries only, never string-built SQL. Hardening
+  (commit-time GUC tripwire) is tracked in KUB-47.
 - Composite foreign keys `(customer_id, provider_id)` make
   cross-provider linkage impossible even for privileged writers.
 - `audit_log` is append-only: the app role has no UPDATE/DELETE
