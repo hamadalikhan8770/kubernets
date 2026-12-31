@@ -106,11 +106,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Apply migrations on empty Postgres
-        run: psql -v ON_ERROR_STOP=1 -f db/migrations/000001_initial_schema.up.sql
+        run: |
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000001_initial_schema.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000002_audit_actor_fk.up.sql
       - name: Run tenant-isolation integration test
         run: psql -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
       - name: Roll back and re-apply cleanly
         run: |
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000002_audit_actor_fk.down.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000001_initial_schema.down.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000001_initial_schema.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000002_audit_actor_fk.up.sql
           psql -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql

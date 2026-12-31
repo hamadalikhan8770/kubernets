@@ -141,6 +141,22 @@ SELECT pg_temp.expect_blocked(
     $q$DELETE FROM audit_log WHERE provider_id = '11111111-1111-1111-1111-111111111111'$q$,
     'privileged DELETE audit_log (trigger)', true);
 
+-- 7) Deleting an actor user nulls ONLY actor_user_id (KUB-37 Finding 2):
+-- audit rows survive with provider_id intact and no dangling actor link.
+DELETE FROM users WHERE id = 'b1111111-1111-1111-1111-111111111111';
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM audit_log WHERE actor_user_id = 'b1111111-1111-1111-1111-111111111111') THEN
+        RAISE EXCEPTION 'FAIL: audit rows still reference deleted actor user';
+    END IF;
+    IF (SELECT count(*) FROM audit_log WHERE provider_id = '11111111-1111-1111-1111-111111111111') < 2 THEN
+        RAISE EXCEPTION 'FAIL: P1 audit rows must survive actor deletion';
+    END IF;
+    IF EXISTS (SELECT 1 FROM audit_log WHERE provider_id = '11111111-1111-1111-1111-111111111111' AND actor_user_id IS NOT NULL) THEN
+        RAISE EXCEPTION 'FAIL: P1 audit rows must have actor_user_id nulled';
+    END IF;
+END $$;
+
 RESET ROLE;
 ROLLBACK;
 

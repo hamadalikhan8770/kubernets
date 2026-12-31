@@ -11,6 +11,8 @@ PostgreSQL schema for KubeService Report. Entities follow the Notion
 - `migrations/000001_initial_schema.down.sql` — rollback (drops tables
   and helper functions; the `kubeservice_app` role is kept because
   roles are cluster-global).
+- `migrations/000002_audit_actor_fk.{up,down}.sql` — audit actor FK
+  deletion policy: `ON DELETE SET NULL (actor_user_id)` only.
 - `tests/tenant_isolation.sql` — integration test proving provider
   isolation, customer scoping, blocked cross-tenant inserts, and
   append-only audit rows. Runs in one transaction, rolled back.
@@ -24,6 +26,7 @@ Start PostgreSQL from the repo root, then apply as the DB owner
 docker compose up -d postgres
 export DATABASE_URL='postgres://kubeservice:change-me-local-only@localhost:5432/kubeservice?sslmode=disable'
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000001_initial_schema.up.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/000002_audit_actor_fk.up.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
 # rollback: psql "$DATABASE_URL" -f db/migrations/000001_initial_schema.down.sql
 ```
@@ -45,6 +48,9 @@ rollback-and-reapply pass.
   cross-provider linkage impossible even for privileged writers.
 - `audit_log` is append-only: the app role has no UPDATE/DELETE
   grant and a trigger rejects mutations for everyone else.
+- Deleting a user nulls `audit_log.actor_user_id` only (column-specific
+  `SET NULL`); audit rows and their `provider_id` survive, and
+  `actor_email` remains as the historical write-time snapshot.
 
 ## Not in this slice
 
