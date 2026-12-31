@@ -17,8 +17,8 @@ require explicit user approval.
 | Issue | Title | Status |
 |---|---|---|
 | KUB-2 | Validate target customer segment and personas | Done (decision recorded; interviews waived) |
-| KUB-5 | Scaffold public repo structure (feature branch + PR) | In Progress — scaffold + PR in this change |
-| KUB-6 | CI/CD: lint, test, build, scan + branch protection | Backlog (depends on KUB-5) |
+| KUB-5 | Scaffold public repo structure (feature branch + PR) | Done — PR #1 squash-merged, merge commit 7a1e666 |
+| KUB-6 | CI/CD: lint, test, build, scan + branch protection | In Progress — stage-1 workflow (structure + gitleaks; govulncheck/npm-audit self-skip until manifests exist); branch protection pending |
 | KUB-7 | Docker + Helm groundwork | Backlog (depends on KUB-5) |
 
 ## What exists now
