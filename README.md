@@ -6,20 +6,19 @@ configuration integrity, upgrade readiness, security posture and remediation
 status of every customer cluster — with read-only, least-privilege collection
 and no collection of Secret contents by default.
 
-> Status: **in development; no product module is complete**. Main contains
-> the merged collector-to-PostgreSQL health pipeline, including
-> cluster-scoped credentials, authenticated snapshot ingestion, scheduled
-> collection, dashboard health freshness, and projected service-account
-> token rotation without a pod restart (PRs #43–#44). Live Kubernetes
-> verification is still pending, so Phase 4 is **not complete**. The
-> production identity provider remains unselected. Phase 5
-> (configuration drift) is implemented for its documented Deployment
-> surface — replicas, container images, labels, and environment variable
-> names (never values) — with versioned tenant-scoped baselines, real
-> comparison against collector snapshots, and finding lifecycle/evidence;
-> acceptance completes when that change is reviewed, CI-passing, and
-> merged. Upgrade/security analysis and reporting/remediation workflows
-> remain unimplemented. See
+> Status: **in development**. Main contains the merged
+> collector-to-PostgreSQL health pipeline, including cluster-scoped
+> credentials, authenticated snapshot ingestion, scheduled collection,
+> dashboard health freshness, and projected service-account token rotation
+> without a pod restart (PRs #43–#44). Live Kubernetes verification is
+> still pending, so Phase 4 is **not complete**. The production identity
+> provider remains unselected. Phase 5 (Module 2: configuration drift) is
+> **complete for its documented Deployment surface** — replicas, container
+> images, labels, and environment variable names (never values) — with
+> versioned tenant-scoped baselines, real comparison against collector
+> snapshots, and finding lifecycle/evidence, merged in PR #49. No other
+> product module is complete; upgrade/security analysis and
+> reporting/remediation workflows remain unimplemented. See
 > `docs/roadmap/MASTER_IMPLEMENTATION_PLAN.md`.
 
 ## Modules (all mandatory)

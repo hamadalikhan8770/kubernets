@@ -1,11 +1,13 @@
 # KubeService Report — Master Implementation Plan
 
-Audit snapshot: 2027-01-01 (after PR #47). Upstream `main` is at
-`28931e0f0a5b56262caabfd019752fd215924fdd`; PRs #42–#47 are merged.
-PR #44 adds per-request projected service-account token reload; PR #45
-synchronizes this roadmap, PR #46 refreshes project status, and PR #47
-corrects collector verification documentation. Phase 4 is not
-production-deployed; live disposable-cluster verification remains NOT VERIFIED.
+Audit snapshot: 2027-01-01 (after PR #49). Upstream `main` is at
+`086eb8fdae6f17246fd19d883baaee58f1c499d5`; PRs #42–#49 are merged (draft
+PR #48 was superseded by PR #49 and closed). PR #44 adds per-request
+projected service-account token reload; PR #45 synchronizes this roadmap,
+PR #46 refreshes project status, PR #47 corrects collector verification
+documentation, and PR #49 completes Phase 5 configuration drift. Phase 4
+is not production-deployed; live disposable-cluster verification remains
+NOT VERIFIED.
 
 ## Status summary
 
@@ -16,20 +18,23 @@ fixes projected service-account token rotation by rereading the token file for
 each Kubernetes API request. The PR #44 workflow and post-merge main workflow
 both passed all nine jobs. The product has not been verified against a live
 Kubernetes cluster and does **not** contain a production user login or complete
-product modules. Phase 5's documented Deployment surface (replicas, container images,
-labels, env names) is implemented in the change carrying this plan
-forward — successor to draft PR #48's bounded replica slice, whose
-commits are preserved — with acceptance completing on its merge,
-review, and passing CI.
+product modules, with the exception of Module 2 (Phase 5 configuration
+drift), which is complete for its documented surface. Phase 5's documented
+Deployment surface (replicas, container images, labels, env names) merged
+in PR #49 — successor to draft PR #48's bounded replica slice, whose
+commits are preserved — and its acceptance criteria are satisfied.
 Production readiness is **BLOCKED** by the unselected identity-provider
 decision, pending live-cluster verification, unfinished later-module behavior,
 and unconfigured production infrastructure.
 
 Evidence checked: upstream `main` at
-`28931e0f0a5b56262caabfd019752fd215924fdd`; PRs #42–#47 are merged.
+`086eb8fdae6f17246fd19d883baaee58f1c499d5`; PRs #42–#49 are merged.
 PR #43 Actions run 53149639286, PR #44 Actions run 53151818533, PR #45
-Actions run 53157025833, PR #46 Actions run 53158450450, and PR #47's nine
-required CI jobs passed. Fork `main`
+Actions run 53157025833, PR #46 Actions run 53158450450, PR #47's nine
+required CI jobs passed, and PR #49 passed all nine jobs in run
+53172730865 on final head `dae5c3e7bbda9ed644e404ef8cf80e3082f7f0c2`
+before merging as `086eb8f…` (draft PR #48 superseded and closed).
+Fork `main`
 (`798c9bca52afdfc10fdacfdbcbc28b3fc5818309`) is an ancestor and behind
 upstream. The upstream main branch listing reports `protected=true`.
 This audit could not retrieve the live required-check list (REST returned
@@ -172,10 +177,12 @@ branch-protection settings were changed.
 
 ### Phase 5 — Module 2: configuration drift
 
-- **Status:** Implementation COMPLETE in the change carrying this plan
-  forward (successor to draft PR #48, whose commits are preserved in its
-  history); Phase 5 acceptance completes when that change merges. Phase 4
-  live-cluster verification remains NOT VERIFIED (separate blocker).
+- **Status:** COMPLETE. Merged in PR #49 as
+  `086eb8fdae6f17246fd19d883baaee58f1c499d5` (final head
+  `dae5c3e7bbda9ed644e404ef8cf80e3082f7f0c2`; successor to draft PR #48,
+  whose commits are preserved in its history; PR #48 closed as
+  superseded). Phase 4 live-cluster verification remains NOT VERIFIED
+  (separate blocker).
 - **Objective:** compare a defined desired baseline to live supported
   resources and track actionable drift.
 - **Implemented:** immutable tenant-owned baseline revisions for
@@ -213,14 +220,15 @@ branch-protection settings were changed.
   fixed and the reviewer confirmed no remaining concrete concerns. The full
   migration-chain rollback passed in CI. Draft PR #48 (bounded replica
   slice) passed all nine CI jobs (run 53165788427) but was superseded by
-  this change, which preserves its commits, expands the surface above,
-  and records its own exact-commit CI results in its PR description. No
+  PR #49, which preserves its commits, expands the surface above, and
+  passed all nine CI jobs in run 53172730865 on exact head
+  `dae5c3e7bbda9ed644e404ef8cf80e3082f7f0c2` before merging. No
   Kubernetes cluster was used at any point; deterministic fixtures and
   fake API servers only.
-- **Missing for full acceptance:** nothing within the documented surface —
-  remaining gates are the independent review of this change, passing CI on
-  its exact commit, and merge. The separate Phase 4 live-cluster
-  verification blocker is preserved unchanged (NOT VERIFIED).
+- **Missing for full acceptance:** nothing. Independent review is clean,
+  CI passed on the exact merged head (run 53172730865), and PR #49 is
+  merged. The separate Phase 4 live-cluster verification blocker is
+  preserved unchanged (NOT VERIFIED).
 - **Required tests:** deterministic fixtures, drift lifecycle, tenant
   isolation, supported-kind and sensitive-field exclusions — all present
   (engine unit tests per field, collector capture/exclusion tests,
@@ -228,8 +236,8 @@ branch-protection settings were changed.
   rejection at ingestion and baseline creation).
 - **Dependencies:** collector persistence and Module 1 resource inventory (met).
 - **Acceptance:** a complete documented supported surface with reproducible
-  findings, evidence and tenant-safe lifecycle; met when this change is
-  reviewed, CI-passing, and merged.
+  findings, evidence and tenant-safe lifecycle — **satisfied** (merged in
+  PR #49 as `086eb8f…`).
 
 ### Phase 6 — Module 3: upgrade readiness
 
@@ -344,7 +352,7 @@ completed successfully for PRs #43–#46; see the evidence above.
 Complete and publish a phase only after its acceptance tests pass. Do not mark
 the current database/API/UI/collector surfaces as complete product modules.
 Phase 4's local acceptance checks pass, but its live-cluster criterion remains
-NOT VERIFIED. Do not mark Phase 4 complete. Continue independent Phase 5–8
+NOT VERIFIED. Do not mark Phase 4 complete. Continue independent Phase 6–8
 work using deterministic snapshots as authorized by the updated execution
 rules; do not claim live-cluster verification. Keep `main` protected and use
 independent PRs where a phase is independently verifiable.
