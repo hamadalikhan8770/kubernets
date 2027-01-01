@@ -390,6 +390,24 @@ function cookieHeader(jar) {
   return [...jar.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
 }
 
+// Keycloak requests go to the 127.0.0.1 transport host (the
+// published port); the asserted issuer remains the localhost URL
+// from KC_HOSTNAME. This mirrors the proven keycloak-api-e2e flow.
+function kcTransport(url) {
+  const u = new URL(url);
+  const b = new URL(KC_BASE);
+  u.protocol = b.protocol;
+  u.host = b.host;
+  return u;
+}
+
+function keycloakErrorSnippet(html) {
+  const m = html.match(/kc-feedback-text[^>]*>([^<]+)</)
+    || html.match(/pf-c-alert__title[^>]*>([^<]+)</)
+    || html.match(/Invalid[^<]{0,80}/);
+  return m ? m[1].trim().slice(0, 160) : "no error text found";
+}
+
 async function loginForAccessToken({ username, password }) {
   const stateValue = randomBytes(32).toString("base64url");
   const nonce = randomBytes(32).toString("base64url");
@@ -406,7 +424,7 @@ async function loginForAccessToken({ username, password }) {
   authUrl.searchParams.set("code_challenge_method", "S256");
 
   const jar = new Map();
-  const page = await fetch(authUrl, { redirect: "manual" });
+  const page = await fetch(kcTransport(authUrl), { redirect: "manual" });
   cookieJarCapture(page, jar);
   assert.equal(page.status, 200, `Keycloak login page must render (HTTP ${page.status})`);
   const html = await page.text();
@@ -422,14 +440,17 @@ async function loginForAccessToken({ username, password }) {
     if (name) hidden[name] = value;
   }
   const body = new URLSearchParams({ username, password, ...hidden });
-  const loginRes = await fetch(action, {
+  const loginRes = await fetch(kcTransport(action), {
     method: "POST",
     redirect: "manual",
     headers: { Cookie: cookieHeader(jar), "Content-Type": "application/x-www-form-urlencoded" },
     body,
   });
   cookieJarCapture(loginRes, jar);
-  assert.ok([302, 303].includes(loginRes.status), `login POST must redirect (HTTP ${loginRes.status})`);
+  if (![302, 303].includes(loginRes.status)) {
+    const snippet = loginRes.status === 200 ? keycloakErrorSnippet(await loginRes.clone().text()) : "";
+    assert.fail(`login POST must redirect (HTTP ${loginRes.status}${snippet ? `; Keycloak error: ${snippet}` : ""})`);
+  }
   const location = new URL(loginRes.headers.get("location"));
   const code = location.searchParams.get("code");
   assert.ok(code, "authorization code must be returned");
@@ -485,7 +506,7 @@ async function loginViaNext(user) {
   assert.equal(loginRes.status, 307, `frontend login must redirect to the IdP (HTTP ${loginRes.status})`);
   const authUrl = new URL(loginRes.headers.get("location"));
 
-  const page = await fetch(authUrl, { redirect: "manual", headers: { Cookie: cookieHeader(kcJar) } });
+  const page = await fetch(kcTransport(authUrl), { redirect: "manual", headers: { Cookie: cookieHeader(kcJar) } });
   cookieJarCapture(page, kcJar);
   assert.equal(page.status, 200, `Keycloak login page must render (HTTP ${page.status})`);
   const html = await page.text();
@@ -500,14 +521,17 @@ async function loginViaNext(user) {
     const value = m[0].match(/\bvalue="([^"]*)"/i)?.[1] ?? "";
     if (name) hidden[name] = value;
   }
-  const loginPost = await fetch(action, {
+  const loginPost = await fetch(kcTransport(action), {
     method: "POST",
     redirect: "manual",
     headers: { Cookie: cookieHeader(kcJar), "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ username: user.username, password: user.password(), ...hidden }),
   });
   cookieJarCapture(loginPost, kcJar);
-  assert.ok([302, 303].includes(loginPost.status), `login POST must redirect (HTTP ${loginPost.status})`);
+  if (![302, 303].includes(loginPost.status)) {
+    const snippet = loginPost.status === 200 ? keycloakErrorSnippet(await loginPost.clone().text()) : "";
+    assert.fail(`login POST must redirect (HTTP ${loginPost.status}${snippet ? `; Keycloak error: ${snippet}` : ""})`);
+  }
   const callbackUrl = loginPost.headers.get("location");
   assert.ok(callbackUrl && callbackUrl.includes("code="), "callback must carry the authorization code");
 
