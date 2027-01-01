@@ -267,13 +267,13 @@ for (const user of USERS) {
   assert.equal(tokens.token_type, "Bearer");
 
   const idPayload = assertTokenClaims(tokens.id_token, jwks, { audience: CLIENT_ID, nonce: login.nonce });
-  assert.equal(idPayload.sub, user.sub, "id_token sub must be the fixed demo user UUID");
+  assert.equal(idPayload.sub, user.sub, `id_token sub must be the fixed demo user UUID (got ${idPayload.sub})`);
   const accessPayload = assertTokenClaims(tokens.access_token, jwks, { audience: API_AUDIENCE });
-  assert.equal(accessPayload.sub, user.sub, "access_token sub must match");
-  assert.equal(accessPayload.provider_id, DEMO_PROVIDER_ID, "provider_id claim from protocol mapper");
-  assert.equal(accessPayload.role, user.role, "role claim from protocol mapper");
+  assert.equal(accessPayload.sub, user.sub, `access_token sub must match (got ${accessPayload.sub})`);
+  assert.equal(accessPayload.provider_id, DEMO_PROVIDER_ID, `provider_id claim from protocol mapper (got ${accessPayload.provider_id})`);
+  assert.equal(accessPayload.role, user.role, `role claim from protocol mapper (got ${accessPayload.role})`);
   if (user.customerId) {
-    assert.equal(accessPayload.customer_id, user.customerId, "customer_id claim for viewer");
+    assert.equal(accessPayload.customer_id, user.customerId, `customer_id claim for viewer (got ${accessPayload.customer_id})`);
   } else {
     assert.equal(accessPayload.customer_id, undefined, "provider users carry no customer_id claim");
   }
