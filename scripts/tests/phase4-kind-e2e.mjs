@@ -558,7 +558,12 @@ async function loginViaNext(user) {
   cookieJarCapture(callback, nextJar);
   assert.ok([302, 307].includes(callback.status), `frontend callback must redirect (HTTP ${callback.status})`);
   const session = nextJar.get("ksr_access_token");
-  assert.ok(session, "frontend callback must set the access-token session cookie");
+  if (!session) {
+    const loc = callback.headers.get("location") || "";
+    let redacted = loc;
+    try { const u = new URL(loc); redacted = `${u.origin}${u.pathname}?${[...u.searchParams.keys()].join(",")}`; } catch { redacted = "unparseable"; }
+    assert.fail(`frontend callback must set the access-token session cookie (HTTP ${callback.status}, location=${redacted}, set-cookie-names=${JSON.stringify([...nextJar.keys()])})`);
+  }
   return cookieHeader(nextJar);
 }
 
@@ -759,9 +764,9 @@ async function startNext() {
       APP_BASE_URL: NEXT_BASE,
       API_BASE_URL: API_BASE,
       OIDC_ISSUER: `${ISSUER}/`,
-      OIDC_AUTHORIZATION_ENDPOINT: `${ISSUER}/protocol/openid-connect/auth`,
-      OIDC_TOKEN_ENDPOINT: `${ISSUER}/protocol/openid-connect/token`,
-      OIDC_JWKS_URI: `${ISSUER}/protocol/openid-connect/certs`,
+      OIDC_AUTHORIZATION_ENDPOINT: `${KC_BASE}/realms/kubeservice-local/protocol/openid-connect/auth`,
+      OIDC_TOKEN_ENDPOINT: `${KC_BASE}/realms/kubeservice-local/protocol/openid-connect/token`,
+      OIDC_JWKS_URI: `${KC_BASE}/realms/kubeservice-local/protocol/openid-connect/certs`,
       OIDC_CLIENT_ID: "kubeservice-local-app",
     },
   });

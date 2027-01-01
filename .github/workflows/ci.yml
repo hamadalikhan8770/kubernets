@@ -554,7 +554,7 @@ jobs:
       - name: Show diagnostics on failure
         if: failure()
         run: |
-          for f in .local/phase4/logs/host-collector.log; do
+          for f in .local/phase4/logs/host-collector.log .local/phase4/logs/next-dev.log; do
             if [ -f "$f" ]; then
               echo "===== $f (tail) ====="
               tail -15 "$f"
