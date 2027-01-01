@@ -23,17 +23,19 @@
 //     client permits HTTP only for loopback IPs / the Compose
 //     service name when the flag is set. This exception is
 //     confined to this local topology; production stays HTTPS.
-//   * In-cluster collector pod -> Go API: HTTPS to
-//     host.kubeservice.internal:8443 terminated by a throwaway
-//     local TLS proxy (scripts/tests/phase4-tls-proxy.py) with a
-//     throwaway CA delivered through a Kubernetes Secret, exactly
-//     like a real deployment with a private CA.
+//   * In-cluster collector pod -> Go API: HTTPS to a throwaway
+//     TLS-terminating proxy container (scripts/tests/
+//     phase4-tls-proxy.py) that shares the Kind network (pod
+//     reaches it by container name) and the Compose network
+//     (forwards to http://api:8080). The throwaway CA reaches the
+//     pod through a Kubernetes Secret, exactly like a real
+//     deployment with a private CA. No InsecureSkipVerify.
 //
 // Run: node scripts/tests/phase4-kind-e2e.mjs
 // Requires: Docker Engine/Desktop, Go >= 1.26 (host collector
-// build), Node >= 20, plus kind/kubectl/helm/openssl/python3
-// (downloaded into .local/phase4/bin when missing; openssl and
-// python3 are only needed for the in-cluster pod section).
+// build), Node >= 20, plus kind/kubectl/helm/openssl (the first
+// three are downloaded into .local/phase4/bin when missing;
+// openssl is only needed for the in-cluster pod section).
 // Environment:
 //   PHASE4_REQUIRE_INCLUSTER=1  treat a skipped in-cluster pod
 //                               section as failure (CI sets this)
@@ -562,9 +564,6 @@ async function createKindCluster() {
     "apiVersion: kind.x-k8s.io/v1alpha4",
     "nodes:",
     "  - role: control-plane",
-    "    extraHosts:",
-    '      - host: "host.kubeservice.internal"',
-    '        ip: "host-gateway"',
     "",
   ].join("\n"));
   run(state.tools.kind, [
@@ -730,7 +729,7 @@ function generateCerts() {
   const srvCsr = path.join(CERTS, "server.csr");
   const srvCrt = path.join(CERTS, "server.crt");
   const ext = path.join(CERTS, "ext.cnf");
-  fs.writeFileSync(ext, "subjectAltName=DNS:host.kubeservice.internal,DNS:host.docker.internal,IP:127.0.0.1\n");
+  fs.writeFileSync(ext, "subjectAltName=DNS:ksr-phase4-tlsproxy,DNS:host.kubeservice.internal,DNS:localhost,IP:127.0.0.1\n");
   run("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", caKey, "-out", caCrt, "-days", "2", "-nodes", "-subj", "/CN=KubeService Phase4 Test CA"]);
   run("openssl", ["req", "-newkey", "rsa:2048", "-keyout", srvKey, "-out", srvCsr, "-nodes", "-subj", "/CN=host.kubeservice.internal"]);
   run("openssl", ["x509", "-req", "-in", srvCsr, "-CA", caCrt, "-CAkey", caKey, "-CAcreateserial", "-out", srvCrt, "-days", "2", "-extfile", ext]);
@@ -749,25 +748,57 @@ function httpsGetNoVerify(url) {
   });
 }
 
+function firstNetworkOf(containerRef) {
+  const out = run("docker", ["inspect", "--format", "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}\n{{end}}", containerRef]);
+  const name = out.split("\n").map((s) => s.trim()).filter(Boolean)[0];
+  assert.ok(name, `container ${containerRef} must be attached to a Docker network`);
+  return name;
+}
+
 async function installHelmCollector() {
   const openssl = findOnPath("openssl");
-  const python = findOnPath("python3") || findOnPath("python");
-  if (!openssl || !python) {
-    skipSection("in-cluster collector pod", `openssl=${Boolean(openssl)} python3=${Boolean(python)} unavailable`);
+  if (!openssl) {
+    skipSection("in-cluster collector pod", "openssl unavailable on host (needed to mint the throwaway local CA)");
     return "skipped";
   }
   const { caCrt, srvCrt, srvKey } = generateCerts();
-  state.proxyChild = spawnLogged("tls-proxy", python, [
-    path.join(ROOT, "scripts", "tests", "phase4-tls-proxy.py"),
-    "--cert", srvCrt, "--key", srvKey,
-    "--listen", `0.0.0.0:${PROXY_HOST_PORT}`,
-    "--target", API_BASE,
-  ]);
+  // The collector delivery client only permits plain HTTP to
+  // loopback IPs (or the Compose service name "api"); every other
+  // destination must use HTTPS with a trusted CA. So the in-cluster
+  // pod posts to a throwaway TLS-terminating proxy container that
+  // shares the Kind network (reachable by container name) and the
+  // Compose network (reaches the API as http://api:8080). The proxy
+  // image is built from the repo's test script plus the throwaway
+  // certs; container and image are removed in cleanup.
+  const buildDir = path.join(WORK, "proxybuild");
+  fs.mkdirSync(path.join(buildDir, "certs"), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, "scripts", "tests", "phase4-tls-proxy.py"), path.join(buildDir, "phase4-tls-proxy.py"));
+  fs.copyFileSync(srvCrt, path.join(buildDir, "certs", "server.crt"));
+  fs.copyFileSync(srvKey, path.join(buildDir, "certs", "server.key"));
+  fs.writeFileSync(path.join(buildDir, "Dockerfile"), [
+    "FROM python:3.12-alpine",
+    "COPY phase4-tls-proxy.py /phase4-tls-proxy.py",
+    "COPY certs/server.crt /certs/server.crt",
+    "COPY certs/server.key /certs/server.key",
+    "EXPOSE 8443",
+    'ENTRYPOINT ["python3", "/phase4-tls-proxy.py", "--cert", "/certs/server.crt", "--key", "/certs/server.key", "--listen", "0.0.0.0:8443", "--target", "http://api:8080"]',
+    "",
+  ].join("\n"));
+  run("docker", ["build", "-t", "ksr-phase4-tlsproxy:local", buildDir]);
+  const kindNet = firstNetworkOf(`${state.clusterName}-control-plane`);
+  const apiContainer = run("docker", composeArgs("ps", "-q", "api"), { env: stackEnv }).trim();
+  assert.ok(apiContainer, "api container must exist for the proxy second hop");
+  const composeNet = firstNetworkOf(apiContainer);
+  runAllowFail("docker", ["rm", "-f", "ksr-phase4-tlsproxy"]);
+  run("docker", ["run", "-d", "--name", "ksr-phase4-tlsproxy",
+    "--network", kindNet, "--network", composeNet, "ksr-phase4-tlsproxy:local"]);
+  state.proxyContainer = "ksr-phase4-tlsproxy";
   await pollUntil(async () => {
-    const r = await httpsGetNoVerify(`https://127.0.0.1:${PROXY_HOST_PORT}/healthz`);
-    return r.status === 200;
-  }, 60_000, 2000, "local TLS proxy -> API");
-  ok("local TLS proxy forwards to the Go API (host.kubeservice.internal via kind extraHosts)");
+    const r = runAllowFail("docker", ["exec", state.proxyContainer, "python3", "-c",
+      "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://api:8080/healthz', timeout=5).status==200 else 1)"]);
+    return r.status === 0;
+  }, 120_000, 3000, "TLS proxy container -> Go API (api:8080) hop");
+  ok("TLS proxy container reaches the Go API over the Compose network (http://api:8080)");
 
   kubectlAllowFail("create", "namespace", COLLECTOR_NAMESPACE);
   const applySecret = (yaml) => {
@@ -788,12 +819,12 @@ async function installHelmCollector() {
     "install", HELM_RELEASE, path.join(ROOT, "deploy", "helm", "kubeservice-collector"),
     "-n", COLLECTOR_NAMESPACE,
     "--set", "collector.enabled=true",
-    "--set", `collector.apiURL=https://host.kubeservice.internal:${PROXY_HOST_PORT}`,
+    "--set", "collector.apiURL=https://ksr-phase4-tlsproxy:8443",
     "--set", "collector.credentialSecret.name=ksr-collector-credential",
     "--set", "collector.apiCASecret.name=ksr-api-ca",
     "--set", "collector.interval=30s",
     "--set", "image.repository=kubeservice-collector",
-    `--set`, `image.tag=${POD_COLLECTOR_VERSION}`,
+    "--set", `image.tag=${POD_COLLECTOR_VERSION}`,
     "--set", "image.pullPolicy=Never",
     "--wait", "--timeout", "300s", "--debug",
   ], { env: kubeEnv() });
@@ -801,8 +832,8 @@ async function installHelmCollector() {
     "-n", COLLECTOR_NAMESPACE, "--timeout=180s");
   await pollUntil(async () => snapshotCount(POD_COLLECTOR_VERSION) > baseline, 300_000, 5000,
     "in-cluster collector snapshot delivery");
-  state.sections.push({ name: "in-cluster collector pod", status: "PASS", detail: "Helm chart installed; pod delivered snapshot(s) via HTTPS+CA to the Go API" });
-  console.log("PASS: in-cluster collector pod — Helm chart installed; pod delivered snapshot(s) via HTTPS+CA to the Go API");
+  state.sections.push({ name: "in-cluster collector pod", status: "PASS", detail: "Helm chart installed; pod delivered snapshot(s) via HTTPS+CA through the local TLS proxy to the Go API" });
+  console.log("PASS: in-cluster collector pod — Helm chart installed; pod delivered snapshot(s) via HTTPS+CA through the local TLS proxy to the Go API");
   return "installed";
 }
 
@@ -1044,6 +1075,11 @@ async function cleanup() {
       `WITH del AS (DELETE FROM clusters WHERE id='${state.clusterId}' AND name='${TEST_CLUSTER_NAME}' RETURNING 1) SELECT count(*) FROM del;`),
       { env: stackEnv });
     notes.push(del.status === 0 ? `test cluster record deleted (rows=${del.stdout.trim().split("\n").pop()})` : "test cluster record delete attempted (best effort)");
+  }
+  if (state.proxyContainer) {
+    runAllowFail("docker", ["rm", "-f", state.proxyContainer]);
+    runAllowFail("docker", ["rmi", "ksr-phase4-tlsproxy:local"]);
+    notes.push("throwaway TLS proxy container/image removed");
   }
   const down = runAllowFail("docker", composeArgs("down", "-v", "--remove-orphans"), { env: stackEnv });
   notes.push(down.status === 0 ? `compose project ${COMPOSE_PROJECT} removed (own volumes only)` : "compose teardown attempted (best effort)");

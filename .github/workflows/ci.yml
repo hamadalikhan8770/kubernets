@@ -554,11 +554,12 @@ jobs:
       - name: Show diagnostics on failure
         if: failure()
         run: |
-          for f in .local/phase4/logs/host-collector.log .local/phase4/logs/tls-proxy.log; do
+          for f in .local/phase4/logs/host-collector.log; do
             if [ -f "$f" ]; then
               echo "===== $f (tail) ====="
               tail -15 "$f"
             fi
           done
+          docker logs ksr-phase4-tlsproxy 2>&1 | tail -15 || true
           docker ps -a --format 'table {{.Names}}\t{{.Status}}' | head -15 || true
           ls .local/phase4/ 2>/dev/null || true
