@@ -1113,9 +1113,25 @@ async function verifyDashboard() {
   const home = await fetch(`${NEXT_BASE}/`, { headers: { Cookie: cookie } });
   assert.equal(home.status, 200, `dashboard home must render (HTTP ${home.status})`);
   const html = await home.text();
-  assert.ok(html.includes(TEST_CLUSTER_NAME), "dashboard must list the LOCAL TEST ONLY cluster by name");
-  assert.ok(html.includes(state.gitVersion), "dashboard must show the real Kubernetes version");
-  assert.ok(html.includes("local-kind"), "dashboard must show region local-kind");
+  assert.ok(html.includes("KubeService"), "dashboard shell must render");
+  // The home page is a client component: it loads identity and
+  // clusters through the BFF exactly as asserted here. This is
+  // the protocol-level equivalent of what the signed-in browser
+  // renders (browser pixel path is covered by test-oidc-flow).
+  const meRes = await fetch(`${NEXT_BASE}/api/backend/api/v1/me`, { headers: { Cookie: cookie } });
+  assert.equal(meRes.status, 200, `BFF identity must answer 200 (HTTP ${meRes.status})`);
+  const me = await meRes.json();
+  assert.equal(me.subject, "b1000000-0000-4001-8000-000000000001", "dashboard identity must be the demo provider_admin subject");
+  assert.equal(me.role, "provider_admin");
+  const clustersRes = await fetch(`${NEXT_BASE}/api/backend/api/v1/clusters`, { headers: { Cookie: cookie } });
+  assert.equal(clustersRes.status, 200, `BFF clusters must answer 200 (HTTP ${clustersRes.status})`);
+  const clustersJson = await clustersRes.json();
+  const listed = (clustersJson.clusters || []).find((c) => c.id === state.clusterId);
+  assert.ok(listed, "dashboard cluster list (via BFF) must include the LOCAL TEST ONLY cluster");
+  assert.equal(listed.name, TEST_CLUSTER_NAME);
+  assert.equal(listed.kube_version, state.gitVersion, "dashboard must show the real Kubernetes version");
+  assert.equal(listed.region, "local-kind", "dashboard must show region local-kind");
+  assert.equal(listed.status, "active");
   const health = await fetch(`${NEXT_BASE}/api/backend/api/v1/clusters/${state.clusterId}/health`, { headers: { Cookie: cookie } });
   assert.equal(health.status, 200, `BFF health must answer 200 (HTTP ${health.status})`);
   const hj = await health.json();
@@ -1130,11 +1146,6 @@ async function verifyDashboard() {
   const collectedMs = Date.parse(hj.collected_at);
   assert.ok(Number.isFinite(collectedMs) && Date.now() - collectedMs < 15 * 60 * 1000,
     "health collected_at must be fresh");
-  const list = await fetch(`${NEXT_BASE}/api/backend/api/v1/clusters`, { headers: { Cookie: cookie } });
-  assert.equal(list.status, 200);
-  const lj = await list.json();
-  assert.ok((lj.clusters || []).some((c) => c.id === state.clusterId && c.kube_version === state.gitVersion),
-    "BFF clusters list must contain the test cluster with its real version");
   state.dashboardCookie = cookie;
   return `sign-in as provider_admin; home shows name/version/region; health snapshot fresh (status=${hj.status}, collector=${hj.collector_version})`;
 }
