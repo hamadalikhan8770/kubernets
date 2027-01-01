@@ -57,7 +57,7 @@ services:
       # Cap JVM heap well below the container limit so native +
       # metaspace + off-heap usage cannot OOM-kill the server at
       # first-boot realm import (observed: silent death after start).
-      JAVA_OPTS_KC_HEAP: "-XX:InitialRAMPercentage=25 -XX:MaxRAMPercentage=60 -XX:MaxHeapFreeRatio=30"
+      JAVA_OPTS_KC_HEAP: "-XX:InitialRAMPercentage=25 -XX:MaxRAMPercentage=60 -XX:MinHeapFreeRatio=20 -XX:MaxHeapFreeRatio=30"
     ports:
       # Localhost-only publish: never expose Keycloak to the network.
       - "127.0.0.1:${KEYCLOAK_HOST_PORT:-8180}:8080"
