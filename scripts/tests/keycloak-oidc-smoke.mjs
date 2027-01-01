@@ -78,7 +78,8 @@ async function fetchDiscovery() {
     try {
       const res = await fetch(url, { redirect: "manual" });
       if (res.ok) return await res.json();
-      lastError = `HTTP ${res.status}`;
+      const body = (await res.text()).replace(/\s+/g, " ").slice(0, 200);
+      lastError = `HTTP ${res.status} ${body}`;
     } catch (err) {
       lastError = String(err?.cause?.message || err);
     }

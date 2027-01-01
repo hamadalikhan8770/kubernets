@@ -477,7 +477,7 @@ if (!$SkipEmulator) {
             Set-DotEnvValue -Path '.env.local' -Key 'EMULATOR_DEV_PASSWORD' -Value $devPass
             Set-DotEnvValue -Path '.env.local' -Key 'EMULATOR_REGION' -Value $Region
             $seeded = $true
-            Write-Ok "Seeded pool $poolId, client $clientId, user $devUser (values in gitignored .env.local)" "
+            Write-Ok "Seeded pool $poolId, client $clientId, user $devUser (values in gitignored .env.local)"
 
             # Smoke sign-in so account/pool problems surface now, not later.
             $auth = Invoke-AwsCognito @('initiate-auth', '--client-id', $clientId, '--auth-flow', 'USER_PASSWORD_AUTH', '--auth-parameters', "USERNAME=$devUser,PASSWORD=$devPass")
