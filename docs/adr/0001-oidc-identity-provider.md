@@ -1,7 +1,9 @@
 # ADR-0001: OIDC identity provider for real login (Phase 2 readiness)
 
-- **Status:** Proposed — awaiting owner approval. No implementation
-  has started; no code was changed by this record.
+- **Status:** Proposed — awaiting owner approval (production provider).
+  A separate loopback-only local Keycloak development setup now
+  exists for local sign-in (see addendum below); it does not
+  implement or prejudge the production provider decision.
 - **Date:** 2027-01-01
 - **Reviewed:** 2027-01-01 (documentation-only review under KUB-50;
   status remains Proposed, awaiting owner approval)
@@ -9,6 +11,23 @@
 - **Builds on:** KUB-41 (JWT verification), KUB-40 (middleware),
   KUB-42 (RBAC), KUB-43/44/47 (tenanttx), KUB-49 Phase 1
   (`GET /api/v1/clusters`), checkpoint `docs/checkpoints/2027-01-01.md`
+
+## Local development addendum (2027-01-01)
+
+Local dashboard login is provided by a loopback-only Keycloak
+container (`compose.local.yml` service `keycloak`, pinned
+`quay.io/keycloak/keycloak:26.8.4`, realm `kubeservice-local`),
+wired through `scripts/dev.ps1`/`scripts/dev.sh` with generated
+local-only passwords and a synthetic demo tenant
+(`db/seeds/local_demo_tenant.sql`). It exists solely so the existing
+OIDC verification chain (signature/issuer/audience/expiry, tenant
+claims, membership, RLS) can be exercised end-to-end on a developer
+machine at zero cost. **This is not the production
+identity-provider decision**: the production provider, account
+provisioning and real-provider login remain Proposed/pending owner
+approval, and no production configuration is taken from the local
+realm. See `docs/local-development.md` ("Local sign-in with
+Keycloak").
 
 ## Summary in plain language
 

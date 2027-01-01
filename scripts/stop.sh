@@ -2,7 +2,7 @@
 # Stop the local development stack (Linux/macOS; Windows: stop.ps1).
 # Usage:
 #   ./scripts/stop.sh              # stop processes + containers (DB data kept)
-#   ./scripts/stop.sh --volumes    # also delete the PostgreSQL volume (DATA LOSS)
+#   ./scripts/stop.sh --volumes    # also delete PostgreSQL+Keycloak volumes (DATA LOSS)
 #   ./scripts/stop.sh --volumes --force
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -39,7 +39,7 @@ stop_pid_file .local/frontend.pid "Frontend dev server"
 stop_pid_file .local/api-host.pid "Host API (go run)"
 
 if [ "$VOLUMES" -eq 1 ] && [ "$FORCE" -eq 0 ]; then
-  printf 'Delete the local PostgreSQL volume? This DESTROYS local database data. Type YES to continue: '
+  printf 'Delete the local PostgreSQL and Keycloak volumes? This DESTROYS local database data and resets the Keycloak realm. Type YES to continue: '
   read -r answer
   [ "$answer" = "YES" ] || { echo "Aborting volume deletion; stopping containers only."; VOLUMES=0; }
 fi
@@ -57,5 +57,6 @@ fi
 
 echo "Local stack stopped."
 echo "  - PostgreSQL volume: $([ "$VOLUMES" -eq 1 ] && echo DELETED || echo kept)"
+echo "  - Keycloak volume: $([ "$VOLUMES" -eq 1 ] && echo 'DELETED (realm re-imported on next start)' || echo kept)"
 echo "  - AWS Emulator resources: always lost on stop (in-memory upstream); dev.sh reseeds on start."
 echo "Restart anytime: ./scripts/dev.sh"
