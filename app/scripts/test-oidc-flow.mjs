@@ -362,6 +362,50 @@ try {
   assert.equal(apiRequests.at(-1).method, "POST");
   assert.equal(apiRequests.at(-1).url, "/api/v1/clusters/10000000-0000-4000-8000-000000000001/drift-baselines");
   assert.equal(apiRequests.at(-1).body, JSON.stringify({ deployments: [] }));
+  const credentialCreateProxy = await fetch(`${appOrigin}/api/backend/api/v1/clusters/10000000-0000-4000-8000-000000000001/collector-credentials`, {
+    method: "POST",
+    headers: {
+      Cookie: `ksr_access_token=${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ expires_in_days: 30 }),
+  });
+  assert.equal(credentialCreateProxy.status, 200);
+  assert.equal(apiRequests.at(-1).method, "POST");
+  assert.equal(apiRequests.at(-1).url, "/api/v1/clusters/10000000-0000-4000-8000-000000000001/collector-credentials");
+  assert.equal(apiRequests.at(-1).body, JSON.stringify({ expires_in_days: 30 }));
+  assert.equal(apiRequests.at(-1).authorization, `Bearer ${accessToken}`);
+  const credentialRevokeProxy = await fetch(`${appOrigin}/api/backend/api/v1/clusters/10000000-0000-4000-8000-000000000001/collector-credentials/20000000-0000-4000-8000-000000000001`, {
+    method: "DELETE",
+    headers: { Cookie: `ksr_access_token=${accessToken}` },
+  });
+  assert.equal(credentialRevokeProxy.status, 200);
+  assert.equal(apiRequests.at(-1).method, "DELETE");
+  assert.equal(apiRequests.at(-1).url, "/api/v1/clusters/10000000-0000-4000-8000-000000000001/collector-credentials/20000000-0000-4000-8000-000000000001");
+  const requestsBeforeCredentialNegatives = apiRequests.length;
+  const credentialListGet = await fetch(`${appOrigin}/api/backend/api/v1/clusters/10000000-0000-4000-8000-000000000001/collector-credentials`, {
+    headers: { Cookie: `ksr_access_token=${accessToken}` },
+  });
+  assert.equal(credentialListGet.status, 404);
+  const credentialBadClusterPost = await fetch(`${appOrigin}/api/backend/api/v1/clusters/not-a-uuid/collector-credentials`, {
+    method: "POST",
+    headers: {
+      Cookie: `ksr_access_token=${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: "{}",
+  });
+  assert.equal(credentialBadClusterPost.status, 404);
+  const credentialBadIdDelete = await fetch(`${appOrigin}/api/backend/api/v1/clusters/10000000-0000-4000-8000-000000000001/collector-credentials/not-a-uuid`, {
+    method: "DELETE",
+    headers: { Cookie: `ksr_access_token=${accessToken}` },
+  });
+  assert.equal(credentialBadIdDelete.status, 404);
+  const credentialUnauthenticatedDelete = await fetch(`${appOrigin}/api/backend/api/v1/clusters/10000000-0000-4000-8000-000000000001/collector-credentials/20000000-0000-4000-8000-000000000001`, {
+    method: "DELETE",
+  });
+  assert.equal(credentialUnauthenticatedDelete.status, 401);
+  assert.equal(apiRequests.length, requestsBeforeCredentialNegatives, "disallowed or unauthenticated collector-credential BFF requests must not reach the API");
   const requestsBeforeDisallowedPost = apiRequests.length;
   const disallowedPost = await fetch(`${appOrigin}/api/backend/api/v1/admin`, {
     method: "POST",
@@ -419,7 +463,7 @@ try {
   const unauthenticatedProxy = await fetch(`${appOrigin}/api/backend/api/v1/me`);
   assert.equal(unauthenticatedProxy.status, 401);
   assert.equal(apiRequests.length, requestsBeforeDisallowedPost, "unauthenticated proxy request must not reach the API");
-  console.log("OIDC PKCE, state/nonce, API access-token exchange, BFF proxy, and logout tests: PASS");
+  console.log("OIDC PKCE, state/nonce, API access-token exchange, BFF proxy (incl. collector-credential POST/DELETE allowlist), and logout tests: PASS");
 } finally {
   if (nextServer?.listening) await close(nextServer);
   if (nextApp) await nextApp.close();
