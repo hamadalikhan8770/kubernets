@@ -80,9 +80,9 @@
           "protocol": "openid-connect",
           "protocolMapper": "oidc-audience-mapper",
           "consentRequired": false,
-          "config": {
-            "included.client.audience": "kubeservice-api",
-            "id.token.claim": "false",
+                    "config": {
+                        "included.custom.audience": "kubeservice-api",
+                        "id.token.claim": "false",
             "access.token.claim": "true",
             "introspection.token.claim": "true"
           }
