@@ -54,8 +54,20 @@ services:
     volumes:
       # Persist the embedded H2 database (realm, users, keys) across
       # restarts. Deleted only by `docker compose down -v`.
-      - keycloak-data:/opt/keycloak/data/h2
+      # NOTE: mount the existing /opt/keycloak/data directory, NOT the
+      # not-yet-existing .../data/h2 subdirectory: Docker creates a
+      # missing mount point root-owned, and Keycloak (UID 1000) then
+      # fails with AccessDeniedException on the H2 files. The image
+      # ships /opt/keycloak/data owned by 1000:0, so a named volume
+      # mounted there is initialized writable; Keycloak creates the
+      # h2/ subdirectory inside it.
+      - keycloak-data:/opt/keycloak/data
       - ./deploy/keycloak:/opt/keycloak-import-templates:ro
+    # The rendered realm-import file (with substituted demo passwords)
+    # lives only on this tmpfs for the container's lifetime; it is
+    # never persisted into the data volume.
+    tmpfs:
+      - /opt/keycloak/data/import
     # Keycloak guidance: always set a memory limit (JVM heap is sized
     # as a percentage of container memory).
     mem_limit: 2g
