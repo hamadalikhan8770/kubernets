@@ -169,6 +169,75 @@ function Wait-HttpOk([string]$Url, [int]$TimeoutSeconds, [int]$CurlMaxTime = 5) 
     return $false
 }
 
+function Stop-ManagedFrontendIfRunning {
+    # Stop a previous frontend started by this script (PID file in
+    # .local\frontend.pid) so the new process loads the freshly
+    # written app/.env.local settings. Only kills the recorded PID
+    # tree when its command line still looks like this project's
+    # frontend (cmd.exe -> npm -> next); anything else is refused.
+    $pidPath = Join-Path $repoRoot '.local\frontend.pid'
+    if (!(Test-Path -LiteralPath $pidPath)) { return $true }
+    $pidText = (Get-Content -LiteralPath $pidPath -Raw).Trim()
+    if ($pidText -notmatch '^\d+$') {
+        Remove-Item -LiteralPath $pidPath -ErrorAction SilentlyContinue
+        return $true
+    }
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $pidText" -ErrorAction SilentlyContinue
+    if (!$proc) {
+        Remove-Item -LiteralPath $pidPath -ErrorAction SilentlyContinue
+        return $true
+    }
+    $cmd = [string]$proc.CommandLine
+    if ($cmd -match 'npm run dev' -or $cmd -match 'next dev' -or $proc.Name -in @('node.exe', 'npm.exe')) {
+        & taskkill.exe /PID $pidText /T /F *> $null
+        Write-Ok "Stopped previous managed frontend (PID $pidText) so fresh settings are loaded"
+        Start-Sleep -Seconds 2
+    } else {
+        Write-Fatal "PID file .local\frontend.pid points to PID $pidText ($($proc.Name)), which does not look like this project's frontend; refusing to kill it. Inspect and remove the stale PID file if needed."
+        return $false
+    }
+    Remove-Item -LiteralPath $pidPath -ErrorAction SilentlyContinue
+    return $true
+}
+
+function Test-Port3000Available {
+    # The frontend must listen on 3000 exactly (auth redirects are
+    # built for that origin). If anything else owns the port, fail
+    # loudly instead of letting Next.js silently pick another port
+    # while a stale process keeps serving old settings on 3000.
+    for ($attempt = 0; $attempt -lt 6; $attempt++) {
+        $conn = Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (!$conn) { return $true }
+        if ($attempt -lt 5) { Start-Sleep -Seconds 2 }
+    }
+    $ownerName = 'unknown'
+    $owner = Get-Process -Id $conn.OwningProcess -ErrorAction SilentlyContinue
+    if ($owner) { $ownerName = $owner.ProcessName }
+    Write-Fatal "Port 3000 is already in use by PID $($conn.OwningProcess) ($ownerName), which this script did not stop. Stop that process (or run .\scripts\stop.ps1 if it is a previous dev.ps1 frontend) and rerun; the frontend is never silently moved to another port."
+    return $false
+}
+
+function Test-FrontendOidcLoaded {
+    # Confirm the just-started frontend actually loaded the OIDC
+    # settings from app/.env.local: /api/auth/login must redirect
+    # to the local Keycloak authorization endpoint, not bounce
+    # back with error=not-configured (stale process / stale env).
+    $redirect = ''
+    if (Test-Command 'curl.exe') {
+        $redirect = (& curl.exe -s -o NUL -w '%{http_code} %{redirect_url}' --max-time 10 'http://localhost:3000/api/auth/login' 2>$null)
+    }
+    if ($redirect -match '8180/realms/kubeservice-local/protocol/openid-connect/auth') {
+        Write-Ok 'Frontend OIDC configuration loaded (login redirects to local Keycloak)'
+        return $true
+    }
+    if ($redirect -match 'not-configured') {
+        Write-Fatal 'Frontend is up but login still reports not-configured: the running process did not load app/.env.local. Ensure no other frontend owns port 3000 (see above) and rerun.'
+        return $false
+    }
+    Write-Warn2 "Could not confirm frontend OIDC configuration from the login redirect (probe: '$redirect'). If sign-in says not-configured, check app/.env.local and .local\logs\frontend.*.log"
+    return $true
+}
+
 # ---------------------------------------------------------------------------
 # 1. Tool checks (Docker + Node are required for the default path;
 #    Go only for -HostApi; AWS CLI only for emulator seeding)
@@ -595,16 +664,21 @@ if (!$SkipFrontend) {
     }
     Write-Ok 'Configured app/.env.local for local Keycloak login (server-only OIDC settings; public client, no secret)'
     if ($script:FatalProblems.Count -eq 0) {
-        $feProc = Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', 'npm run dev') `
-            -WorkingDirectory (Join-Path $repoRoot 'app') -PassThru -WindowStyle Hidden `
-            -RedirectStandardOutput (Join-Path $localLogDir 'frontend.out.log') `
-            -RedirectStandardError (Join-Path $localLogDir 'frontend.err.log')
-        Set-Content -LiteralPath (Join-Path $repoRoot '.local\frontend.pid') -Value $feProc.Id -Encoding ascii
-        Write-Ok "Frontend starting (PID $($feProc.Id), logs in .local\logs\frontend.*.log)"
-        if (Wait-HttpOk -Url 'http://localhost:3000' -TimeoutSeconds 90) {
-            Write-Ok 'Frontend responded at http://localhost:3000'
-        } else {
-            Write-Fatal 'Frontend did not respond within 90s. Check .local\logs\frontend.err.log'
+        $frontendPreflightOk = Stop-ManagedFrontendIfRunning
+        if ($frontendPreflightOk) { $frontendPreflightOk = Test-Port3000Available }
+        if ($frontendPreflightOk) {
+            $feProc = Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', 'npm run dev') `
+                -WorkingDirectory (Join-Path $repoRoot 'app') -PassThru -WindowStyle Hidden `
+                -RedirectStandardOutput (Join-Path $localLogDir 'frontend.out.log') `
+                -RedirectStandardError (Join-Path $localLogDir 'frontend.err.log')
+            Set-Content -LiteralPath (Join-Path $repoRoot '.local\frontend.pid') -Value $feProc.Id -Encoding ascii
+            Write-Ok "Frontend starting (PID $($feProc.Id), logs in .local\logs\frontend.*.log)"
+            if (Wait-HttpOk -Url 'http://localhost:3000' -TimeoutSeconds 90) {
+                Write-Ok 'Frontend responded at http://localhost:3000'
+                Test-FrontendOidcLoaded | Out-Null
+            } else {
+                Write-Fatal 'Frontend did not respond within 90s. Check .local\logs\frontend.err.log'
+            }
         }
     }
 }

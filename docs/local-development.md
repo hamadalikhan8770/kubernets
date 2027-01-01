@@ -116,9 +116,16 @@ The script:
    writes the local `OIDC_*` values to `.env.local` (host API mode;
    the Docker API gets them from `compose.local.yml`), and verifies
    `GET http://localhost:8080/healthz`.
-7. Runs `npm install` in `app/` if needed, creates `app/.env.local`, starts
-   the Next.js dev server in the background (logs + PID under `.local\`), and
-   verifies `http://localhost:3000`. The app uses server-only
+7. Runs `npm install` in `app/` if needed, creates `app/.env.local`, stops
+   a previous **managed** frontend (PID file under `.local\`, verified to
+   still be this project's `npm run dev`/`next dev` process) and fails
+   loudly if anything else owns port 3000 — the frontend is never silently
+   moved to another port, and a stale process can no longer keep serving
+   old settings while the script reports success. It then starts the
+   Next.js dev server in the background (logs + PID under `.local\`),
+   verifies `http://localhost:3000`, and verifies the login endpoint
+   redirects to the local Keycloak authorization endpoint (proving the
+   new process loaded `app/.env.local`). The app uses server-only
    `API_BASE_URL` in `app/.env.local` and the script (re)writes the
    canonical local-Keycloak `OIDC_*` settings there on every run —
    if sign-in ever reports `(not-configured)`, rerunning the script
@@ -459,11 +466,11 @@ configured CA file; the collector does not disable TLS verification.
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `docker info` fails / daemon not reachable | Docker Desktop not started | Start Docker Desktop, wait for the whale, rerun |
-| Port already in use (55000/8080/8180/3000/9297) | Another service (or a previous run) owns it | Set `POSTGRES_HOST_PORT` in `.env` to a free port; for other ports, find the owner with `netstat -ano \| findstr :8080` (Windows), then stop only the intended process. Frontend can use another port manually: `npm run dev -- -p 3001` in `app/` |
+| Port already in use (55000/8080/8180/3000/9297) | Another service (or a previous run) owns it | Set `POSTGRES_HOST_PORT` in `.env` to a free port; for other ports, find the owner with `netstat -ano \| findstr :8080` (Windows), then stop only the intended process. For port 3000 the dev scripts now stop a previous *managed* frontend automatically and fail loudly if an unmanaged process owns the port (auth redirects are fixed to `http://localhost:3000`, so another port is not a safe fallback) |
 | Emulator container exits (137) | Over the 2 GiB cap or Docker memory limits | Give Docker Desktop more memory (Settings → Resources); the emulator is capped at 2 GiB by design |
 | First `dev.ps1` seems stuck building | Downloading base images + emulator RPM | Needs internet once; wait — subsequent runs are cached |
 | Seeding skipped / AWS TLS errors | AWS CLI missing, or CA bundle not set | Install AWS CLI v2; manual commands must set `AWS_CA_BUNDLE` to `.aws-emulator\9297\ca.pem` (§4) |
-| Sign-in could not be completed (not-configured) | `app/.env.local` missing/empty OIDC settings (stale hand-created file) | Rerun `.\scripts\dev.ps1` — it rewrites the local Keycloak OIDC settings every run; or copy `app/.env.local.example` |
+| Sign-in could not be completed (not-configured) | `app/.env.local` missing/invalid OIDC settings, or a stale frontend process still serving old settings. The sign-in page now lists the affected setting **names** (never values) | Rerun `.\scripts\dev.ps1` — it rewrites the settings every run, restarts the managed frontend, and verifies the login redirect; or copy `app/.env.local.example` |
 | Keycloak login page unreachable / discovery keeps failing | Keycloak container still importing (first boot) or crashed | Wait, then check `docker compose -f docker-compose.yml -f compose.local.yml logs keycloak`; rerun `dev.ps1` |
 | Signed in, but the API returns 403 | Demo membership seed not applied (e.g. first run with `-SkipMigrations`) | Rerun `dev.ps1` without `-SkipMigrations` (the seed is repeatable) |
 | Demo user locked out after password typos | Keycloak brute-force protection (by design) | Unlock in http://localhost:8180/admin/ or reset the `keycloak-data` volume (see sign-in section) |
@@ -471,6 +478,8 @@ configured CA file; the collector does not disable TLS verification.
 | Token from the AWS Emulator gets 403 or 401 | **Expected** | Emulator tokens lack custom claims (§4) — fail-closed is correct; use Keycloak demo users for dashboard login |
 | Migration failed / schema partial | DB volume from a manual/partial apply | `.\scripts\stop.ps1 -Volumes` then rerun `dev.ps1` (clean slate) |
 | API works but `/api/v1/clusters` → 503 | Migrations not applied to the `kubeservice` DB | Rerun `dev.ps1` without `-SkipMigrations`; check `docker compose logs api` |
+| Dashboard shows your identity but a clusters error panel | Only the clusters request failed (API/DB momentarily unavailable or unauthorized for clusters); identity and cluster loads are now reported independently | Reload; check `docker compose logs api`. Your session stays valid and **Sign out** remains available — you do not need to sign in again for a clusters-only failure |
+| Dashboard says the session expired / not authorized | `/api/v1/me` returned 401 (missing/expired access token) or 403 (verified token without tenant membership/role) | Sign in again for 401; for 403 ensure the demo seed was applied (rerun `dev.ps1` without `-SkipMigrations`) |
 | Collector exits immediately | Missing/invalid token files, missing API URL, or OIDC/admin credential not provisioned | Leave collector stopped unless all three external secret files and the Kubernetes endpoint are configured; inspect `docker compose --profile collector logs collector` |
 | `npm install` fails | Network/proxy or stale `node_modules` | Delete `app\node_modules`, rerun; check `npm ping` |
 | `go` refuses to build (`go.mod` requires go >= 1.26) | Old Go toolchain | Install current Go from https://go.dev/dl/ |
@@ -540,6 +549,12 @@ running the stack on your PC:
   applies `db/seeds/local_demo_tenant.sql` twice to prove the seed is
   repeatable and creates no clusters, and the PowerShell job runs the
   entrypoint rendering tests.
+- **Local OIDC full-stack e2e** ("Local OIDC full-stack e2e" job) starts
+  PostgreSQL (migrations + demo seed), Keycloak and the API from the
+  local Compose files, then logs in as all three demo users and calls
+  the real API: `GET /api/v1/me` and `GET /api/v1/clusters` must return
+  200 with the seeded tenant identity, plus missing/invalid/tampered
+  token 401s and a `customer_viewer` admin-operation 403.
 
 CI cannot validate: Docker Desktop/WSL 2 behaviour, first-run image builds
 (including the emulator RPM download), Windows PowerShell 5.1 execution on

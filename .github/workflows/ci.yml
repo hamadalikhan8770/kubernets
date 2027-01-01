@@ -108,6 +108,7 @@ jobs:
             npm audit --audit-level=high
             npm run typecheck
             npm run test:auth
+            npm run test:dashboard
           else
             echo "SKIP: no app/package.json yet (frontend foundation issue will activate this job)."
           fi
@@ -427,4 +428,84 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci-dummy-validation
           KUBESERVICE_APP_PASSWORD: ci-dummy-validation
+        run: docker compose -f docker-compose.yml -f compose.local.yml down -v
+
+  local-oidc-e2e:
+    # Additional job: the full local chain with real services --
+    # PostgreSQL migrations + demo seed, Keycloak authorization-code
+    # login for all three demo users, Go API JWT verification and
+    # RBAC, tenanttx membership and forced RLS on /clusters.
+    name: Local OIDC full-stack e2e
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Generate throwaway local passwords (CI only)
+        run: |
+          gen() { head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; }
+          {
+            echo "POSTGRES_PASSWORD=$(gen)"
+            echo "KUBESERVICE_APP_PASSWORD=$(gen)"
+            echo "KEYCLOAK_ADMIN_PASSWORD=$(gen)"
+            echo "KEYCLOAK_DEMO_PROVIDER_ADMIN_PASSWORD=$(gen)"
+            echo "KEYCLOAK_DEMO_PROVIDER_OPERATOR_PASSWORD=$(gen)"
+            echo "KEYCLOAK_DEMO_CUSTOMER_VIEWER_PASSWORD=$(gen)"
+          } >> "$GITHUB_ENV"
+      - name: Start PostgreSQL and apply migrations + demo seed
+        run: |
+          docker compose -f docker-compose.yml -f compose.local.yml up -d postgres
+          for i in $(seq 1 30); do
+            docker compose -f docker-compose.yml -f compose.local.yml exec -T postgres pg_isready -U kubeservice -d kubeservice >/dev/null 2>&1 && break
+            sleep 2
+          done
+          for f in db/migrations/*.up.sql; do
+            echo "applying $f"
+            docker compose -f docker-compose.yml -f compose.local.yml exec -T postgres psql -U kubeservice -d kubeservice -v ON_ERROR_STOP=1 -q < "$f"
+          done
+          docker compose -f docker-compose.yml -f compose.local.yml exec -T postgres psql -U kubeservice -d kubeservice -v ON_ERROR_STOP=1 -q < db/seeds/local_demo_tenant.sql
+      - name: Start Keycloak and API
+        run: docker compose -f docker-compose.yml -f compose.local.yml up -d --build keycloak api
+      - name: Run full-stack OIDC e2e
+        env:
+          KEYCLOAK_BASE_URL: http://127.0.0.1:8180
+          API_BASE_URL: http://127.0.0.1:8080
+        run: |
+          set +e
+          node scripts/tests/keycloak-api-e2e.mjs > /tmp/oidc-e2e.log 2>&1
+          code=$?
+          cat /tmp/oidc-e2e.log
+          grep -E '(Error|error:|AssertionError|did not become ready|must |at file:)' /tmp/oidc-e2e.log | tail -15 | while IFS= read -r line; do
+            clean=${line//%/\%25}
+            clean=${clean//$'\r'/}
+            echo "::error title=OIDC e2e::$clean"
+          done
+          exit "$code"
+      - name: Show service logs on failure
+        if: failure()
+        run: |
+          docker compose -f docker-compose.yml -f compose.local.yml ps -a > /tmp/ps.log 2>&1 || true
+          cat /tmp/ps.log
+          while IFS= read -r line; do
+            clean=${line//%/\%25}
+            clean=${clean//$'\r'/}
+            echo "::error title=Services ps::$clean"
+          done < /tmp/ps.log
+          for svc in api keycloak postgres; do
+            docker compose -f docker-compose.yml -f compose.local.yml logs --no-color --tail=120 "$svc" > /tmp/"$svc".log 2>&1 || true
+            grep -E 'ERROR|FATAL|Exception|panic|Failed|failed' /tmp/"$svc".log | tail -6 | while IFS= read -r line; do
+              clean=${line//%/\%25}
+              clean=${clean//$'\r'/}
+              echo "::error title=$svc log::$clean"
+            done
+            tail -4 /tmp/"$svc".log | while IFS= read -r line; do
+              clean=${line//%/\%25}
+              clean=${clean//$'\r'/}
+              echo "::error title=$svc log tail::$clean"
+            done
+          done
+      - name: Stop local stack
+        if: always()
         run: docker compose -f docker-compose.yml -f compose.local.yml down -v

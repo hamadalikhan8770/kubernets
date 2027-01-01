@@ -39,10 +39,18 @@ $ErrorActionPreference = 'Continue'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $repoRoot
 
-function Stop-PidFile([string]$Path, [string]$Label) {
+function Stop-PidFile([string]$Path, [string]$Label, [string]$ExpectedPattern) {
     if (!(Test-Path -LiteralPath $Path)) { return }
     $pidText = (Get-Content -LiteralPath $Path -Raw).Trim()
     if ($pidText -match '^\d+$') {
+        # Verify the recorded PID still belongs to this stack before
+        # killing its tree (PIDs can be reused after a crash/reboot).
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $pidText" -ErrorAction SilentlyContinue
+        if ($proc -and [string]$proc.CommandLine -notmatch $ExpectedPattern) {
+            Write-Host "$Label PID $pidText ($($proc.Name)) does not look like this stack; refusing to stop it. Remove the stale PID file manually if needed: $Path" -ForegroundColor Yellow
+            Remove-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+            return
+        }
         # taskkill /T kills the process tree (cmd.exe -> npm -> node).
         & taskkill.exe /PID $pidText /T /F *> $null
         if ($LASTEXITCODE -eq 0) {
@@ -54,8 +62,8 @@ function Stop-PidFile([string]$Path, [string]$Label) {
     Remove-Item -LiteralPath $Path -ErrorAction SilentlyContinue
 }
 
-Stop-PidFile -Path (Join-Path $repoRoot '.local\frontend.pid') -Label 'Frontend dev server'
-Stop-PidFile -Path (Join-Path $repoRoot '.local\api-host.pid') -Label 'Host API (go run)'
+Stop-PidFile -Path (Join-Path $repoRoot '.local\frontend.pid') -Label 'Frontend dev server' -ExpectedPattern 'npm run dev|next dev'
+Stop-PidFile -Path (Join-Path $repoRoot '.local\api-host.pid') -Label 'Host API (go run)' -ExpectedPattern 'services/api/cmd/server|go run'
 
 $downArgs = @('compose', '-f', 'docker-compose.yml', '-f', 'compose.local.yml', '--profile', 'emulator')
 if ($Volumes) {

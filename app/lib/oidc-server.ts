@@ -57,6 +57,60 @@ export function getOidcSettings(): OidcSettings | null {
   }
 }
 
+// Names of settings that are missing or invalid, for safe local
+// diagnostics. Returns env-var NAMES only — never values — so it is
+// safe to log server-side and to surface on the sign-in page.
+export function getOidcConfigProblems(): string[] {
+  const problems: string[] = [];
+
+  const endpointProblem = (name: string, value: string | undefined, allowQuery: boolean): void => {
+    const trimmed = value?.trim();
+    if (!trimmed) {
+      problems.push(name);
+      return;
+    }
+    try {
+      const url = new URL(trimmed);
+      if (
+        !isAllowedEndpoint(url) ||
+        url.username ||
+        url.password ||
+        url.hash ||
+        (!allowQuery && url.search)
+      ) {
+        problems.push(name);
+      }
+    } catch {
+      problems.push(name);
+    }
+  };
+
+  endpointProblem("OIDC_AUTHORIZATION_ENDPOINT", process.env.OIDC_AUTHORIZATION_ENDPOINT, true);
+  endpointProblem("OIDC_TOKEN_ENDPOINT", process.env.OIDC_TOKEN_ENDPOINT, true);
+  endpointProblem("OIDC_ISSUER", process.env.OIDC_ISSUER, false);
+  endpointProblem("OIDC_JWKS_URI", process.env.OIDC_JWKS_URI, true);
+  if (!process.env.OIDC_CLIENT_ID?.trim()) problems.push("OIDC_CLIENT_ID");
+
+  const appBaseUrl = process.env.APP_BASE_URL?.trim() || "http://localhost:3000";
+  try {
+    const appUrl = new URL(appBaseUrl);
+    if (
+      !isAllowedEndpoint(appUrl) ||
+      appUrl.pathname !== "/" ||
+      appUrl.search ||
+      appUrl.hash ||
+      appUrl.username ||
+      appUrl.password
+    ) {
+      problems.push("APP_BASE_URL");
+    }
+  } catch {
+    problems.push("APP_BASE_URL");
+  }
+
+  return problems;
+}
+
 export function getOidcJwks(settings: OidcSettings): ReturnType<typeof createRemoteJWKSet> {
   const uri = settings.jwksUri.toString();
   let remoteKeys = remoteKeySets.get(uri);
