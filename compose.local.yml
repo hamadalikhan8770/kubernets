@@ -54,6 +54,10 @@ services:
       # during state transfer on a single node; upstream docs note
       # start-dev implies --cache=local for exactly this reason.
       KC_CACHE: "local"
+      # Cap JVM heap well below the container limit so native +
+      # metaspace + off-heap usage cannot OOM-kill the server at
+      # first-boot realm import (observed: silent death after start).
+      JAVA_OPTS_KC_HEAP: "-XX:InitialRAMPercentage=25 -XX:MaxRAMPercentage=60 -XX:MaxHeapFreeRatio=30"
     ports:
       # Localhost-only publish: never expose Keycloak to the network.
       - "127.0.0.1:${KEYCLOAK_HOST_PORT:-8180}:8080"
@@ -76,7 +80,7 @@ services:
       - /opt/keycloak/data/import
     # Keycloak guidance: always set a memory limit (JVM heap is sized
     # as a percentage of container memory).
-    mem_limit: 2g
+    mem_limit: 4g
     healthcheck:
       test: ["CMD-SHELL", "bash /opt/keycloak-import-templates/healthcheck.sh"]
       interval: 10s

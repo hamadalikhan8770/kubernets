@@ -386,7 +386,31 @@ jobs:
           POSTGRES_PASSWORD: ci-dummy-validation
           KUBESERVICE_APP_PASSWORD: ci-dummy-validation
         run: |
-          docker compose -f docker-compose.yml -f compose.local.yml ps -a || true
+          docker compose -f docker-compose.yml -f compose.local.yml ps -a > /tmp/ps.log 2>&1 || true
+          cat /tmp/ps.log
+          while IFS= read -r line; do
+            clean=${line//%/\%25}
+            clean=${clean//$'\r'/}
+            echo "::error title=Keycloak ps::$clean"
+          done < /tmp/ps.log
+          kc_id=$(docker compose -f docker-compose.yml -f compose.local.yml ps -q keycloak 2>/dev/null || true)
+          if [ -n "$kc_id" ]; then
+            docker inspect "$kc_id" --format 'State={{json .State}}' 2>/dev/null | head -c 1500 | while IFS= read -r line; do
+              clean=${line//%/\%25}
+              clean=${clean//$'\r'/}
+              echo "::error title=Keycloak inspect::$clean"
+            done
+          fi
+          ss -ltn 2>/dev/null | grep ':8180' | while IFS= read -r line; do
+            clean=${line//%/\%25}
+            clean=${clean//$'\r'/}
+            echo "::error title=Host port 8180::$clean"
+          done
+          curl -sS --max-time 5 -o /dev/null -w 'discovery HTTP %{http_code}\n' http://127.0.0.1:8180/realms/kubeservice-local/.well-known/openid-configuration 2>&1 | while IFS= read -r line; do
+            clean=${line//%/\%25}
+            clean=${clean//$'\r'/}
+            echo "::error title=Host curl::$clean"
+          done
           docker compose -f docker-compose.yml -f compose.local.yml logs --no-color --tail=160 keycloak > /tmp/keycloak.log 2>&1 || true
           tail -25 /tmp/keycloak.log | while IFS= read -r line; do
             clean=${line//%/\%25}
