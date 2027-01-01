@@ -561,7 +561,7 @@ async function loginViaNext(user) {
   if (!session) {
     const loc = callback.headers.get("location") || "";
     let redacted = loc;
-    try { const u = new URL(loc); redacted = `${u.origin}${u.pathname}?${[...u.searchParams.keys()].join(",")}`; } catch { redacted = "unparseable"; }
+    try { const u = new URL(loc); redacted = `${u.origin}${u.pathname}?error=${u.searchParams.get("error") || ""}`; } catch { redacted = "unparseable"; }
     assert.fail(`frontend callback must set the access-token session cookie (HTTP ${callback.status}, location=${redacted}, set-cookie-names=${JSON.stringify([...nextJar.keys()])})`);
   }
   return cookieHeader(nextJar);
@@ -763,7 +763,7 @@ async function startNext() {
       PORT: NEXT_PORT,
       APP_BASE_URL: NEXT_BASE,
       API_BASE_URL: API_BASE,
-      OIDC_ISSUER: `${ISSUER}/`,
+      OIDC_ISSUER: ISSUER,
       OIDC_AUTHORIZATION_ENDPOINT: `${KC_BASE}/realms/kubeservice-local/protocol/openid-connect/auth`,
       OIDC_TOKEN_ENDPOINT: `${KC_BASE}/realms/kubeservice-local/protocol/openid-connect/token`,
       OIDC_JWKS_URI: `${KC_BASE}/realms/kubeservice-local/protocol/openid-connect/certs`,
