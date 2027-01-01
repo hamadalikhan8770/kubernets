@@ -281,7 +281,10 @@ for (const user of USERS) {
 
   // Tampered payload (role escalation) must fail signature checks.
   const [h, , s] = tokens.access_token.split(".");
-  const forgedPayload = { ...accessPayload, role: "provider_admin" };
+  const forgedPayload = {
+    ...accessPayload,
+    role: accessPayload.role === "provider_admin" ? "customer_viewer" : "provider_admin",
+  };
   const forged = `${h}.${Buffer.from(JSON.stringify(forgedPayload)).toString("base64url")}.${s}`;
   assert.equal(signatureValid(forged, jwks), false, "tampered payload must not verify");
   ok(`${user.label}: tampered access token rejected`);
