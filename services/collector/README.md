@@ -4,9 +4,13 @@ The collector performs read-only Kubernetes API requests for nodes,
 namespaces, pods, deployments, and events. It never requests Secret objects
 or performs Kubernetes writes. It creates a bounded versioned health
 snapshot and sends it to the KubeService ingestion endpoint.
-Deployment entries include the requested replica count (`spec.replicas`) used
-by the initial configuration-drift evaluator. No other Deployment template
-configuration is collected for drift comparison.
+Deployment entries include the requested replica count (`spec.replicas`),
+container images and environment variable **names** from the pod template,
+and metadata labels, used by the configuration-drift evaluator. Env values
+(inline or via `valueFrom`) are never decoded from API responses and are
+absent from the snapshot contract by design; init/ephemeral containers and
+volumes are not collected. Collection remains get/list only under the
+existing RBAC — no Secret or ConfigMap access was added.
 
 ## Runtime configuration
 

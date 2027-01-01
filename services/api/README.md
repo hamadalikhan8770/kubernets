@@ -75,33 +75,69 @@ snapshot insert. The application connection remains the restricted
 
 ## Configuration drift (Phase 5 implementation)
 
-The initial drift evaluator compares Deployment namespace/name and requested
-replica counts from collector snapshots against append-only, cluster-owned
-baseline revisions. It reports missing, unexpected, and replica-count
-mismatches with expected/observed evidence. A subsequent matching snapshot
-resolves open findings; a later regression reopens the stable finding and
-increments its reopen count. Collection and evaluation are committed in the
-same tenant-scoped transaction; repeated snapshot deliveries do not evaluate
-or increment findings twice, and out-of-order snapshots do not replace the
-latest evaluation. Equal collection timestamps are ordered by a
-server-assigned ingestion sequence rather than by random collection IDs.
+The drift evaluator compares collector snapshot Deployments against
+append-only, cluster-owned baseline revisions. It reports missing,
+unexpected, and modified Deployments with expected/observed evidence. A
+subsequent matching snapshot resolves open findings; a later regression
+reopens the stable finding and increments its reopen count. Collection and
+evaluation are committed in the same tenant-scoped transaction; repeated
+snapshot deliveries do not evaluate or increment findings twice, and
+out-of-order snapshots do not replace the latest evaluation. Equal
+collection timestamps are ordered by a server-assigned ingestion sequence
+rather than by random collection IDs.
+
+**Supported surface (Phase 5).** Resource kind: `Deployment` only.
+Compared fields, per baseline Deployment identified by namespace/name:
+
+| Field | Source in snapshot | Compared when baseline contains |
+|---|---|---|
+| `replicas` | `spec.replicas` (desired) | always |
+| `containers[].image` | `spec.template.spec.containers[].image` | `containers` |
+| `containers[].env_names` | `spec.template.spec.containers[].env[].name` — **names only** | that container's `env_names` |
+| `labels` | `metadata.labels` | `labels` |
+
+A field absent from a baseline revision is unmanaged (no findings for it);
+a field present but empty is managed and expects the empty value. This
+keeps replica-only baselines stored before this surface existed valid:
+they continue to compare replicas only. Modified fields produce separate
+findings (`/<field>` finding keys: `replicas`, `images`, `labels`,
+`environment`) sharing the Deployment's severity, so image, label, and
+environment-name changes are individually actionable.
+
+**Sensitive-field exclusions.** Environment variable *values* (inline
+`value` or `valueFrom` Secret/ConfigMap references) are never collected,
+accepted, stored, or compared: the collector does not decode them, the
+snapshot contract has no value field, strict JSON decoding rejects them
+at ingestion and at baseline creation (unknown fields are refused), and
+tests pin this behaviour. Also deliberately excluded: volumes, init and
+ephemeral containers, Secrets, ConfigMaps, all other resource kinds (the
+collector's RBAC and endpoint allowlist are unchanged — it still cannot
+read Secrets), and remediation linkage (Module 5). Container lists are
+normalized deterministically (sorted by name; env names sorted and
+deduplicated) before comparison and evidence generation.
 
 Provider administrators can create a baseline with JSON shaped as:
 
 ```json
 {
   "deployments": [
-    {"namespace": "production", "name": "api", "replicas": 3, "severity": "critical"}
+    {
+      "namespace": "production", "name": "api", "replicas": 3,
+      "severity": "critical",
+      "containers": [
+        {"name": "main", "image": "registry.example/api:v1.2.3",
+         "env_names": ["LOG_LEVEL", "TZ"]}
+      ],
+      "labels": {"app": "api", "team/name": "payments"}
+    }
   ]
 }
 ```
 
-Only the documented allowlisted fields are accepted. This is a deliberately
-limited first implementation, not general Kubernetes configuration drift:
-images, labels, environment variables, volumes, Secrets, and other resource
-kinds are neither collected nor compared. The dashboard can append a new
-revision from the latest collector snapshot. The feature remains subject to
-Phase 5 acceptance and PR review.
+Only the documented allowlisted fields are accepted. The dashboard can
+append a new revision seeded from the latest collector snapshot
+(replicas, containers, env names, and labels included when the snapshot
+carries them).
 
 ## Authentication (KUB-41 verification + KUB-40 middleware)
 

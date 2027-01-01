@@ -60,7 +60,7 @@ func TestIntegrationCollectorCredentialsAndIdempotentIngestion(t *testing.T) {
 	viewer := fixture.token(t, "cl-viewer-c1a", clProvider1, clCustomer1a, "customer_viewer")
 	createPath := "/api/v1/clusters/" + clClusterAlpha + "/collector-credentials"
 	baselinePath := "/api/v1/clusters/" + clClusterAlpha + "/drift-baselines"
-	baselineBody := `{"deployments":[{"namespace":"default","name":"api","replicas":3,"severity":"critical"},{"namespace":"default","name":"worker","replicas":1}]}`
+	baselineBody := `{"deployments":[{"namespace":"default","name":"api","replicas":3,"severity":"critical","containers":[{"name":"main","image":"registry.example/api:v1","env_names":["LOG_LEVEL"]}],"labels":{"app":"api"}},{"namespace":"default","name":"worker","replicas":1}]}`
 
 	t.Run("baseline revisions are validated, provider-admin controlled, and tenant scoped", func(t *testing.T) {
 		if got := clDoCollectorRequest(t, driftMux, http.MethodPost, baselinePath, operator, baselineBody).Code; got != http.StatusForbidden {
@@ -155,7 +155,14 @@ func TestIntegrationCollectorCredentialsAndIdempotentIngestion(t *testing.T) {
 
 	snapshot := integrationCollectorSnapshot(t)
 	snapshot.Deployments = []contract.Deployment{
-		{Namespace: "default", Name: "api", Desired: 2},
+		{
+			Namespace: "default", Name: "api", Desired: 2,
+			Labels: map[string]string{"app": "api", "extra": "x"},
+			Containers: []contract.Container{{
+				Name: "main", Image: "registry.example/api:v2",
+				EnvNames: []string{"LOG_LEVEL", "DEBUG"},
+			}},
+		},
 		{Namespace: "default", Name: "extra", Desired: 1},
 	}
 	snapshotBody, err := json.Marshal(snapshot)
@@ -221,13 +228,32 @@ func TestIntegrationCollectorCredentialsAndIdempotentIngestion(t *testing.T) {
 		if err := json.Unmarshal(driftResponse.Body.Bytes(), &driftPayload); err != nil {
 			t.Fatal(err)
 		}
-		if len(driftPayload.Drift) != 3 {
-			t.Fatalf("drift findings = %d, want mismatch, missing, and unexpected", len(driftPayload.Drift))
+		if len(driftPayload.Drift) != 6 {
+			t.Fatalf("drift findings = %d, want replica/image/label/environment mismatches, missing, and unexpected: %+v", len(driftPayload.Drift), driftPayload.Drift)
+		}
+		wantKeys := map[string]bool{
+			"Deployment/default/api/replicas":     true,
+			"Deployment/default/api/images":       true,
+			"Deployment/default/api/labels":       true,
+			"Deployment/default/api/environment":  true,
+			"Deployment/default/worker/missing":   true,
+			"Deployment/default/extra/unexpected": true,
 		}
 		for _, finding := range driftPayload.Drift {
 			if finding.Status != "open" || !json.Valid(finding.Expected) || !json.Valid(finding.Observed) {
 				t.Errorf("finding lacks open status/evidence: %+v", finding)
 			}
+			if !wantKeys[finding.Key] {
+				t.Errorf("unexpected drift finding key %q", finding.Key)
+			}
+			delete(wantKeys, finding.Key)
+		}
+		if len(wantKeys) != 0 {
+			t.Fatalf("missing drift finding keys: %v", wantKeys)
+		}
+		if !strings.Contains(driftResponse.Body.String(), "registry.example/api:v1") ||
+			!strings.Contains(driftResponse.Body.String(), "registry.example/api:v2") {
+			t.Fatalf("images evidence missing from drift response: %s", driftResponse.Body.String())
 		}
 		if got := clDoCollectorRequest(t, healthMux, http.MethodGet,
 			"/api/v1/clusters/"+clClusterBeta+"/health", viewer, "").Code; got != http.StatusNotFound {
@@ -267,7 +293,14 @@ func TestIntegrationCollectorCredentialsAndIdempotentIngestion(t *testing.T) {
 		}
 		matchingSnapshot.CollectedAt = time.Now().UTC().Add(2 * time.Second)
 		matchingSnapshot.Deployments = []contract.Deployment{
-			{Namespace: "default", Name: "api", Desired: 3},
+			{
+				Namespace: "default", Name: "api", Desired: 3,
+				Labels: map[string]string{"app": "api"},
+				Containers: []contract.Container{{
+					Name: "main", Image: "registry.example/api:v1",
+					EnvNames: []string{"LOG_LEVEL"},
+				}},
+			},
 			{Namespace: "default", Name: "worker", Desired: 1},
 		}
 		matchingBody, err := json.Marshal(matchingSnapshot)
@@ -358,6 +391,18 @@ func TestIntegrationCollectorCredentialsAndIdempotentIngestion(t *testing.T) {
 		unknownField := strings.TrimSuffix(string(snapshotBody), "}") + `,"provider_id":"` + clProvider2 + `"}`
 		if got := request(issue.Credential, unknownField).Code; got != http.StatusBadRequest {
 			t.Fatalf("tenant-injection status = %d, want 400", got)
+		}
+		// Sensitive-field exclusion: an env VALUE field inside a
+		// container must be rejected by strict decoding — values
+		// are never collected, persisted, or compared.
+		envValueField := strings.Replace(string(snapshotBody),
+			`"image":"registry.example/api:v2"`,
+			`"image":"registry.example/api:v2","value":"must-not-persist"`, 1)
+		if envValueField == string(snapshotBody) {
+			t.Fatal("test setup: snapshot body does not contain the container image to tamper")
+		}
+		if got := request(issue.Credential, envValueField).Code; got != http.StatusBadRequest {
+			t.Fatalf("env-value injection status = %d, want 400", got)
 		}
 		unsupported := snapshot
 		unsupported.SchemaVersion++

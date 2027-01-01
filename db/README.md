@@ -36,8 +36,9 @@ PostgreSQL schema for KubeService Report. Entities follow the Notion
   idempotency metadata, cluster-scoped credentials and secret digests,
   forced RLS, and the narrowly privileged collector-auth verifier role.
 - `migrations/000011_configuration_drift.{up,down}.sql` — immutable,
-  tenant-scoped Deployment replica baselines, drift finding lifecycle
-  metadata/evidence, and deterministic snapshot ingestion ordering.
+  tenant-scoped Deployment configuration baselines (replicas, container
+  images, env names, labels), drift finding lifecycle metadata/evidence,
+  and deterministic snapshot ingestion ordering.
 - `tests/tenant_isolation.sql` — integration test proving provider
   isolation, customer scoping, blocked cross-tenant inserts, and
   append-only audit rows. Runs in one transaction, rolled back.
@@ -108,16 +109,23 @@ commit only after the existing context tripwire.
 Provider administrators can append a new immutable baseline revision for a
 cluster with `POST /api/v1/clusters/{id}/drift-baselines`. Tenant and creator
 identity are read from the verified claims and database membership; request
-bodies cannot select provider, customer, cluster, or owner. The current
-supported baseline surface is intentionally limited to Kubernetes
-Deployments' `spec.replicas`, identified by namespace/name, with
-`info`/`warning`/`critical` severity. Unknown fields are rejected, and
+bodies cannot select provider, customer, cluster, or owner. The supported
+baseline surface is Kubernetes Deployments identified by namespace/name,
+with `info`/`warning`/`critical` severity and these compared fields:
+`spec.replicas`, container images and environment variable **names**
+(never values), and metadata labels. Fields absent from a revision are
+unmanaged; replica-only baselines stored before the surface expansion
+remain valid. The baseline `desired` document is JSONB, so the expanded
+fields need no migration beyond `000011`. Unknown fields are rejected —
+in particular environment values can never be stored in a baseline — and
 collector ingestion evaluates only the latest snapshot against the newest
 baseline that existed when that snapshot was collected.
 
-The collector already reads Deployment replica counts. Evaluation records
-missing, unexpected, and mismatched Deployments with expected/observed
-evidence. Repeated findings update their last-seen time; matching snapshots
+The collector reads the same non-sensitive Deployment configuration
+(replicas, container images, env names, labels) under its existing
+get/list RBAC; it never reads Secret objects or env values. Evaluation
+records missing, unexpected, and mismatched Deployments with
+expected/observed evidence. Repeated findings update their last-seen time; matching snapshots
 resolve findings, and a later regression reopens the same finding and
 increments its reopen count. Baseline rows are append-only for the runtime
 role and forced through tenant RLS. The collector still performs only
@@ -180,6 +188,6 @@ sequence provides deterministic latest-snapshot ordering.
 ## Not in this slice
 
 OIDC login/token issuance (KUB-9), audit-writing middleware (KUB-10),
-general configuration-drift coverage beyond Deployment replica counts,
-upgrade-readiness analysis, security/reliability checks, and
-reporting/remediation workflows.
+configuration-drift coverage beyond the documented Deployment surface
+(other kinds, volumes, env values, remediation linkage), upgrade-readiness
+analysis, security/reliability checks, and reporting/remediation workflows.

@@ -22,10 +22,19 @@ type DriftBaseline = {
   id: string;
   revision: number;
   created_at: string;
-  deployments: { namespace: string; name: string; replicas: number; severity: string }[];
+  deployments: {
+    namespace: string;
+    name: string;
+    replicas: number;
+    severity: string;
+    containers?: { name: string; image: string; env_names?: string[] | null }[] | null;
+    labels?: Record<string, string> | null;
+  }[];
 };
 
-function isSnapshotDeployment(value: unknown): value is { namespace: string; name: string; desired: number } {
+function isSnapshotDeployment(
+  value: unknown,
+): value is { namespace: string; name: string; desired: number; containers?: unknown; labels?: unknown } {
   if (typeof value !== "object" || value === null) return false;
   const item = value as Record<string, unknown>;
   return typeof item.namespace === "string" &&
@@ -33,6 +42,39 @@ function isSnapshotDeployment(value: unknown): value is { namespace: string; nam
     typeof item.desired === "number" &&
     Number.isInteger(item.desired) &&
     item.desired >= 0;
+}
+
+// The snapshot carries only non-sensitive configuration metadata
+// (container images, env var NAMES, labels). Malformed optional
+// sections are left unmanaged (omitted) instead of failing the
+// whole baseline seed; the API still validates strictly.
+function snapshotContainers(value: unknown): { name: string; image: string; env_names?: string[] }[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const containers: { name: string; image: string; env_names?: string[] }[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null) return undefined;
+    const container = entry as Record<string, unknown>;
+    if (typeof container.name !== "string" || typeof container.image !== "string") return undefined;
+    const envNames = Array.isArray(container.env_names)
+      ? container.env_names.filter((item): item is string => typeof item === "string")
+      : undefined;
+    containers.push({
+      name: container.name,
+      image: container.image,
+      ...(envNames ? { env_names: envNames } : {}),
+    });
+  }
+  return containers;
+}
+
+function snapshotLabels(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const labels: Record<string, string> = {};
+  for (const [key, labelValue] of Object.entries(value)) {
+    if (typeof labelValue !== "string") return undefined;
+    labels[key] = labelValue;
+  }
+  return labels;
 }
 
 export default function ClusterHealthPage({ params }: { params: Promise<{ id: string }> }) {
@@ -108,11 +150,18 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          deployments: observed.map(({ namespace, name, desired }) => ({
-            namespace,
-            name,
-            replicas: desired,
-          })),
+          deployments: observed.map((deployment) => {
+            const baselineDeployment: Record<string, unknown> = {
+              namespace: deployment.namespace,
+              name: deployment.name,
+              replicas: deployment.desired,
+            };
+            const containers = snapshotContainers(deployment.containers);
+            if (containers) baselineDeployment.containers = containers;
+            const labels = snapshotLabels(deployment.labels);
+            if (labels) baselineDeployment.labels = labels;
+            return baselineDeployment;
+          }),
         }),
       });
       const payload = (await response.json()) as { baseline?: DriftBaseline; error?: string };
@@ -172,12 +221,14 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
               {baseline ? (
                 <>
                   <p className="muted">
-                    Baseline revision {baseline.revision} · {baseline.deployments.length} Deployment replica targets
+                    Baseline revision {baseline.revision} · {baseline.deployments.length} Deployment targets
                   </p>
                   <ul>
                     {baseline.deployments.map((deployment) => (
                       <li key={`${deployment.namespace}/${deployment.name}`}>
                         {deployment.namespace}/{deployment.name}: {deployment.replicas} replicas
+                        {deployment.containers?.length ? ` · ${deployment.containers.length} containers` : ""}
+                        {deployment.labels ? ` · ${Object.keys(deployment.labels).length} labels` : ""}
                       </li>
                     ))}
                   </ul>

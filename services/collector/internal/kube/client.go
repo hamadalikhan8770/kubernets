@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -33,6 +34,7 @@ type Snapshot = contract.Snapshot
 type Node = contract.Node
 type Pod = contract.Pod
 type Deployment = contract.Deployment
+type Container = contract.Container
 type Event = contract.Event
 
 type Client struct {
@@ -232,10 +234,28 @@ func (c *Client) Collect(ctx context.Context, collectorVersion string) (Snapshot
 		var deploymentList struct {
 			Items []struct {
 				Metadata struct {
-					Name string `json:"name"`
+					Name   string            `json:"name"`
+					Labels map[string]string `json:"labels"`
 				} `json:"metadata"`
 				Spec struct {
 					Replicas *int32 `json:"replicas"`
+					Template struct {
+						Spec struct {
+							// Only name/image/env names are decoded.
+							// Env values and valueFrom are deliberately
+							// never read from the API response: they can
+							// carry Secret data, which this collector
+							// must never collect (see contract.Container).
+							// Init containers are likewise not decoded.
+							Containers []struct {
+								Name  string `json:"name"`
+								Image string `json:"image"`
+								Env   []struct {
+									Name string `json:"name"`
+								} `json:"env"`
+							} `json:"containers"`
+						} `json:"spec"`
+					} `json:"template"`
 				} `json:"spec"`
 				Status struct {
 					ReadyReplicas     int32 `json:"readyReplicas"`
@@ -255,13 +275,53 @@ func (c *Client) Collect(ctx context.Context, collectorVersion string) (Snapshot
 			if item.Spec.Replicas != nil {
 				desired = *item.Spec.Replicas
 			}
+			if len(item.Spec.Template.Spec.Containers) > contract.MaxContainersPerDeployment ||
+				len(item.Metadata.Labels) > contract.MaxLabelsPerDeployment {
+				return Snapshot{}, errors.New("Kubernetes deployment configuration exceeds collection limits")
+			}
+			var labels map[string]string
+			if len(item.Metadata.Labels) > 0 {
+				labels = make(map[string]string, len(item.Metadata.Labels))
+				for key, value := range item.Metadata.Labels {
+					labels[key] = value
+				}
+			}
+			var containers []Container
+			if len(item.Spec.Template.Spec.Containers) > 0 {
+				containers = make([]Container, 0, len(item.Spec.Template.Spec.Containers))
+				for _, container := range item.Spec.Template.Spec.Containers {
+					seen := make(map[string]bool, len(container.Env))
+					var envNames []string
+					for _, env := range container.Env {
+						if env.Name == "" || seen[env.Name] {
+							continue
+						}
+						seen[env.Name] = true
+						envNames = append(envNames, env.Name)
+					}
+					sort.Strings(envNames)
+					if len(envNames) > contract.MaxEnvNamesPerContainer {
+						return Snapshot{}, errors.New("Kubernetes deployment environment configuration exceeds collection limits")
+					}
+					containers = append(containers, Container{
+						Name:     container.Name,
+						Image:    container.Image,
+						EnvNames: envNames,
+					})
+				}
+				sort.Slice(containers, func(i, j int) bool {
+					return containers[i].Name < containers[j].Name
+				})
+			}
 			snapshot.Deployments = append(snapshot.Deployments, Deployment{
-				Namespace: name,
-				Name:      item.Metadata.Name,
-				Desired:   desired,
-				Ready:     item.Status.ReadyReplicas,
-				Available: item.Status.AvailableReplicas,
-				Updated:   item.Status.UpdatedReplicas,
+				Namespace:  name,
+				Name:       item.Metadata.Name,
+				Desired:    desired,
+				Ready:      item.Status.ReadyReplicas,
+				Available:  item.Status.AvailableReplicas,
+				Updated:    item.Status.UpdatedReplicas,
+				Labels:     labels,
+				Containers: containers,
 			})
 		}
 

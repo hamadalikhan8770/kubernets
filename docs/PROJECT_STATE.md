@@ -34,20 +34,23 @@ list (REST returned 404; GraphQL exposed no branch-protection rule nodes).
 The eight required-check names remain documented from the earlier
 owner-verified KUB-46 record; no branch-protection settings were changed.
 
-**Current Phase 5 work:** branch `phase-5/configuration-drift` is based on
-the verified upstream `main` above. The implementation adds versioned
-tenant-scoped Deployment replica baselines, snapshot comparison, finding
-evidence/lifecycle, and dashboard visibility. This is intentionally limited
-to `Deployment.spec.replicas`; broader configuration fields and resource
-kinds are not implemented, so Phase 5 and the product module are not marked
-complete. Automated tests use deterministic snapshots and PostgreSQL; no
-Kubernetes context or cluster was used. Independent diff review found and
-verified fixes for equal-timestamp snapshot ordering and cluster/customer
-baseline consistency. Draft PR #48 is open against upstream `main` from
-`AbasinKhan32:phase-5/configuration-drift`; implementation commit `c166b670`
-and status commit `70f5b80` are on the branch. All nine jobs in latest CI run
-`53165564830` passed. The PR remains unmerged and Phase 5 remains in progress
-because the supported configuration surface is deliberately bounded.
+**Current Phase 5 work:** the configuration-drift implementation is
+complete for its documented Deployment surface in the change carrying this
+state forward (successor to draft PR #48 from
+`AbasinKhan32:phase-5/configuration-drift`, whose commits `c166b670`…
+`e28b649` are preserved in that history; PR #48 passed all nine CI jobs,
+run 53165788427, but only covered `Deployment.spec.replicas`). The
+completed surface adds container images, metadata labels, and per-container
+environment variable **names** (values are never collected, accepted, or
+stored — strict decoding rejects them; volumes, other kinds, and
+remediation linkage are documented exclusions). Versioned tenant-scoped
+baselines, snapshot comparison with missing/unexpected/per-field findings
+and evidence, deterministic resolve/reopen lifecycle, and dashboard
+visibility are covered by deterministic Go unit tests, fake-API collector
+tests, and PostgreSQL 16 integration tests; no Kubernetes cluster was
+used. Phase 5 acceptance completes when this change is reviewed,
+CI-passing on its exact commit, and merged. Phase 4 live-cluster
+verification remains NOT VERIFIED.
 
 **Repository and engineering foundation: COMPLETE** (KUB-5 scaffold → KUB-6 CI/protection → KUB-7 Docker/Helm → KUB-8 tenant schema → KUB-37/KUB-38/KUB-39 security corrections).
 **Authentication and multi-tenancy foundations: COMPLETE** (KUB-41 JWT/JWKS → KUB-40 middleware → KUB-43 tenant context → KUB-44 connection identity → KUB-42 RBAC → KUB-45 evaluation → KUB-47 hardening; branch protection completed under KUB-46). **KUB-9 (parent epic) is PARKED** in Linear (Todo, unstarted, unassigned; sub-issues proceed as separately approved phases). **Phase 1 (KUB-49): COMPLETE** — server PostgreSQL pool from `DATABASE_URL` (fail-closed 503 degradation, no privileged fallback) + first tenant-scoped read-only route `GET /api/v1/clusters` (`reports.read` + `tenanttx.WithTxReadOnly`, one fixed static SELECT with no bind parameters or request-controlled interpolation, real PostgreSQL 16 integration tests in the required CI job).
@@ -86,8 +89,8 @@ custom-claims limitation remains; no token-validation bypass was added.
 - Monorepo scaffold: `app/`, `services/api/`, `services/collector/`,
   `deploy/{helm,docker}/`, `.github/workflows/`, `docs/`, `scripts/`
   (per-area README; minimal Go entrypoints exist from KUB-7).
-- Database on upstream main: migrations 000001–000010. The current Phase 5
-  branch adds migration 000011 for immutable baselines and drift lifecycle
+- Database on upstream main: migrations 000001–000010. The Phase 5 change
+  adds migration 000011 for immutable baselines and drift lifecycle
   metadata; all remain subject to tenant RLS. See `db/README.md`.
 - Auth: OIDC token verification (KUB-41) + bearer middleware
   (KUB-40, incl. duplicate-Authorization rejection) + PostgreSQL
@@ -152,23 +155,31 @@ Current upstream capabilities (PRs #42–#47 merged):
   collector. Local and GitHub CI validation passed. Live disposable-cluster
   verification remains NOT VERIFIED, so Phase 4 is not complete.
 
-Current Phase 5 branch:
+Current Phase 5 implementation (in this change, successor to draft PR #48):
 - Baseline revisions are append-only and scoped to provider/customer/cluster;
   provider-admin authorization and creator identity are enforced through
-  verified claims, membership checks, and RLS.
+  verified claims, membership checks, and RLS. Compared Deployment fields:
+  replicas, container images, environment variable names, and labels;
+  fields absent from a revision are unmanaged (replica-only legacy
+  baselines remain valid).
 - The ingestion transaction evaluates only the newest non-stale snapshot.
-  Findings cover missing, untracked, and replica-count-mismatched Deployments,
-  with expected/observed evidence and deterministic resolve/reopen behavior.
-- The frontend can seed a baseline from the latest actual collector snapshot.
-  This is a working bounded slice, not general configuration-drift coverage.
-  PR/CI and merge state are pending.
+  Findings cover missing, untracked, and per-field mismatched Deployments
+  (replicas/images/labels/environment), with expected/observed evidence and
+  deterministic resolve/reopen behavior. Env values, volumes, init
+  containers, Secrets/ConfigMaps, other kinds, and remediation linkage are
+  documented exclusions; the collector still cannot read Secrets.
+- The frontend can seed a baseline from the latest actual collector snapshot
+  including containers, env names, and labels. Review/CI/merge of this
+  change completes Phase 5 acceptance (exact-commit results in the PR).
 
 Not built / still blocked:
 - Production identity provider configuration, user/role provisioning,
   account lifecycle, and end-to-end sign-in (ADR-0001 decision pending).
 - Real disposable-cluster verification for Phase 4 (authorization pending).
-- Broader configuration drift across fields/resources; upgrade readiness and
-  security/reliability detection; Module 5 report generation and remediation.
+- Configuration drift beyond the documented Deployment surface (other
+  resource kinds, volumes, env values, remediation linkage); upgrade
+  readiness and security/reliability detection; Module 5 report generation
+  and remediation.
 - KUB-10 audit wiring, production observability/backup/restore, and deployment.
 - Production deployment remains unstarted and requires explicit approval.
 

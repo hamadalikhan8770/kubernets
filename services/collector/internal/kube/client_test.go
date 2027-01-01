@@ -51,8 +51,30 @@ func TestCollectUsesOnlyReadOnlyEndpoints(t *testing.T) {
 		}
 		if r.URL.Path == "/apis/apps/v1/namespaces/default/deployments" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{
-				map[string]any{"metadata": map[string]any{"name": "deployment-1"},
-					"spec":   map[string]any{"replicas": 2},
+				map[string]any{
+					"metadata": map[string]any{"name": "deployment-1", "labels": map[string]any{"app": "api", "team/name": "payments"}},
+					"spec": map[string]any{
+						"replicas": 2,
+						"template": map[string]any{"spec": map[string]any{
+							"containers": []any{
+								map[string]any{
+									"name":  "main",
+									"image": "registry.example/api:v1",
+									"env": []any{
+										// Inline value and Secret-sourced value: names only may be collected.
+										map[string]any{"name": "LOG_LEVEL", "value": "do-not-collect-plain-value"},
+										map[string]any{"name": "DEBUG", "value": "true"},
+										map[string]any{"name": "DEBUG", "value": "duplicate"},
+										map[string]any{"name": "API_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "api-token-secret", "key": "token"}}},
+									},
+								},
+							},
+							// Init containers are outside the drift surface.
+							"initContainers": []any{
+								map[string]any{"name": "init", "image": "registry.example/init:t0"},
+							},
+						}},
+					},
 					"status": map[string]any{"readyReplicas": 1, "availableReplicas": 1, "updatedReplicas": 2}},
 			}})
 			return
@@ -85,6 +107,39 @@ func TestCollectUsesOnlyReadOnlyEndpoints(t *testing.T) {
 		len(snapshot.Deployments) != 1 || snapshot.Deployments[0].Desired != 2 ||
 		len(snapshot.Events) != 1 || contract.HealthStatus(snapshot) != "degraded" {
 		t.Fatalf("collected health evidence = %+v", snapshot)
+	}
+	deployment := snapshot.Deployments[0]
+	if deployment.Labels["app"] != "api" || deployment.Labels["team/name"] != "payments" || len(deployment.Labels) != 2 {
+		t.Fatalf("deployment labels not collected: %v", deployment.Labels)
+	}
+	if len(deployment.Containers) != 1 || deployment.Containers[0].Name != "main" ||
+		deployment.Containers[0].Image != "registry.example/api:v1" {
+		t.Fatalf("deployment containers not collected: %+v", deployment.Containers)
+	}
+	wantEnvNames := []string{"API_TOKEN", "DEBUG", "LOG_LEVEL"}
+	gotEnvNames := deployment.Containers[0].EnvNames
+	if len(gotEnvNames) != len(wantEnvNames) {
+		t.Fatalf("env names = %v, want %v", gotEnvNames, wantEnvNames)
+	}
+	for i := range wantEnvNames {
+		if gotEnvNames[i] != wantEnvNames[i] {
+			t.Fatalf("env names = %v, want sorted unique %v", gotEnvNames, wantEnvNames)
+		}
+	}
+	// Sensitive-field exclusion: env values, Secret references, and
+	// init-container config from the API payload must never reach
+	// the snapshot that is delivered and persisted.
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"do-not-collect-plain-value", "api-token-secret", "registry.example/init:t0"} {
+		if strings.Contains(string(encoded), forbidden) {
+			t.Fatalf("snapshot leaked excluded configuration %q: %s", forbidden, encoded)
+		}
+	}
+	if err := snapshot.Validate(); err != nil {
+		t.Fatalf("collected snapshot with configuration surface rejected: %v", err)
 	}
 	for _, path := range requested {
 		if path == "/api/v1/secrets" || len(path) >= 8 && path[len(path)-8:] == "/secrets" {

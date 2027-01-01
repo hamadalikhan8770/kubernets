@@ -19,6 +19,17 @@ const (
 	MaxEvents           = 500
 	MaxCollectorVersion = 64
 	MaxEventMessage     = 2048
+
+	// Deployment configuration surface collected for drift
+	// comparison (Phase 5). Only non-sensitive metadata is carried:
+	// container images, environment variable NAMES (never values),
+	// and object labels. Bounds keep a snapshot inside
+	// MaxSnapshotBytes at realistic cluster sizes; ingestion
+	// rejects anything larger.
+	MaxContainersPerDeployment = 32
+	MaxEnvNamesPerContainer    = 128
+	MaxLabelsPerDeployment     = 32
+	MaxImageLength             = 512
 )
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -54,6 +65,23 @@ type Deployment struct {
 	Ready     int32  `json:"ready"`
 	Available int32  `json:"available"`
 	Updated   int32  `json:"updated"`
+	// Labels is the Deployment object's metadata.labels (nil when
+	// the object has none). Labels are non-sensitive metadata.
+	Labels map[string]string `json:"labels,omitempty"`
+	// Containers carries each regular pod-template container's name,
+	// image, and environment variable NAMES. Env values are never
+	// collected: this struct has no value field by design, and the
+	// collector does not decode env[].value/valueFrom from the
+	// Kubernetes API. Init/ephemeral containers are not collected.
+	Containers []Container `json:"containers,omitempty"`
+}
+
+// Container is the drift-relevant configuration of one Deployment
+// pod-template container. See Deployment.Containers.
+type Container struct {
+	Name     string   `json:"name"`
+	Image    string   `json:"image"`
+	EnvNames []string `json:"env_names,omitempty"`
 }
 
 type Event struct {
@@ -100,6 +128,40 @@ func (s Snapshot) Validate() error {
 			deployment.Desired < 0 || deployment.Ready < 0 ||
 			deployment.Available < 0 || deployment.Updated < 0 {
 			return errors.New("invalid deployment data")
+		}
+		if len(deployment.Labels) > MaxLabelsPerDeployment {
+			return errors.New("invalid deployment labels")
+		}
+		for key, value := range deployment.Labels {
+			if !validText(key, 253) || !validOptionalText(value, 63) {
+				return errors.New("invalid deployment labels")
+			}
+		}
+		if len(deployment.Containers) > MaxContainersPerDeployment {
+			return errors.New("invalid deployment containers")
+		}
+		containerNames := make(map[string]bool, len(deployment.Containers))
+		for _, container := range deployment.Containers {
+			if !validText(container.Name, 63) || !validText(container.Image, MaxImageLength) {
+				return errors.New("invalid deployment containers")
+			}
+			if containerNames[container.Name] {
+				return errors.New("duplicate deployment container")
+			}
+			containerNames[container.Name] = true
+			if len(container.EnvNames) > MaxEnvNamesPerContainer {
+				return errors.New("invalid deployment container environment")
+			}
+			envNames := make(map[string]bool, len(container.EnvNames))
+			for _, envName := range container.EnvNames {
+				if !validText(envName, 128) {
+					return errors.New("invalid deployment container environment")
+				}
+				if envNames[envName] {
+					return errors.New("duplicate deployment container environment name")
+				}
+				envNames[envName] = true
+			}
 		}
 	}
 	for _, event := range s.Events {

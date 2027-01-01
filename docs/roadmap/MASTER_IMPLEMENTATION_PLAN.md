@@ -16,9 +16,11 @@ fixes projected service-account token rotation by rereading the token file for
 each Kubernetes API request. The PR #44 workflow and post-merge main workflow
 both passed all nine jobs. The product has not been verified against a live
 Kubernetes cluster and does **not** contain a production user login or complete
-product modules. Phase 5 has an active implementation branch based on the
-merged main; its initial supported surface is Deployment replica configuration
-only, and it remains in progress pending broader scope, review, CI, and merge.
+product modules. Phase 5's documented Deployment surface (replicas, container images,
+labels, env names) is implemented in the change carrying this plan
+forward — successor to draft PR #48's bounded replica slice, whose
+commits are preserved — with acceptance completing on its merge,
+review, and passing CI.
 Production readiness is **BLOCKED** by the unselected identity-provider
 decision, pending live-cluster verification, unfinished later-module behavior,
 and unconfigured production infrastructure.
@@ -170,20 +172,33 @@ branch-protection settings were changed.
 
 ### Phase 5 — Module 2: configuration drift
 
-- **Status:** IN PROGRESS on `phase-5/configuration-drift` (not merged).
+- **Status:** Implementation COMPLETE in the change carrying this plan
+  forward (successor to draft PR #48, whose commits are preserved in its
+  history); Phase 5 acceptance completes when that change merges. Phase 4
+  live-cluster verification remains NOT VERIFIED (separate blocker).
 - **Objective:** compare a defined desired baseline to live supported
   resources and track actionable drift.
-- **Implemented on the branch:** immutable tenant-owned baseline revisions
-  for Deployment `spec.replicas`; provider-admin create/read API; canonical
-  namespace/name normalization; comparison of collected Deployment replica
-  counts; missing, unexpected, and mismatch findings with severity and
-  expected/observed evidence; resolution and reopening; collection-transaction
-  integration; tenant RLS; database enforcement that a baseline's cluster
-  and customer belong together; dashboard baseline seeding and evidence display.
-- **Scope limitation:** only Deployment desired replicas are supported.
-  Images, labels, environment, volumes, other resource kinds, and remediation
-  linkage are not implemented. This is a working bounded slice, not a complete
-  general configuration-drift module.
+- **Implemented:** immutable tenant-owned baseline revisions for
+  Deployments covering `spec.replicas`, container images, metadata
+  labels, and per-container environment variable names; provider-admin
+  create/read API; deterministic normalization (sorted containers/env
+  names, validated labels/images); missing, unexpected, and per-field
+  mismatch findings with severity and expected/observed evidence;
+  resolution and reopening; collection-transaction integration; tenant
+  RLS; database enforcement that a baseline's cluster and customer belong
+  together; dashboard baseline seeding (including containers/labels) and
+  evidence display. Fields absent from a revision are unmanaged, so
+  replica-only baselines stored before this surface remain valid.
+- **Documented surface and exclusions:** resource kind Deployment only.
+  Environment **values** (inline or via Secret/ConfigMap `valueFrom`)
+  are never collected, accepted, stored, or compared — the collector
+  does not decode them, the contract has no value field, and strict
+  decoding rejects them at ingestion and baseline creation (tested).
+  Volumes, init/ephemeral containers, Secrets, ConfigMaps, and other
+  resource kinds are explicit exclusions (collector RBAC/allowlist
+  unchanged: it still cannot read Secrets), as is remediation linkage
+  (Module 5). This is the complete documented Phase 5 surface, not a
+  general Kubernetes configuration-drift engine.
 - **Files:** migration `000011`, `services/api/internal/drift/`, collector
   ingestion integration, provider-admin API routing, dashboard/BFF, tests,
   local migration tracking, CI migration sequence, and documentation.
@@ -196,17 +211,24 @@ branch-protection settings were changed.
   OIDC-BFF tests, npm audit, structure check, and API/collector Docker builds
   passed. Independent diff review found two correctness issues; both are
   fixed and the reviewer confirmed no remaining concrete concerns. The full
-  migration-chain rollback passed in CI. Draft PR #48 is open against upstream
-  `main`; latest CI run 53165564830 passed all nine jobs. The PR is unmerged and
-  Phase 5 remains in progress.
-- **Missing for full acceptance:** expand the reviewed supported configuration
-  surface and complete security/sensitive-field coverage; obtain passing CI,
-  review/merge, and preserve the separate Phase 4 live verification blocker.
-- **Required tests:** deterministic fixtures, drift lifecycle, tenant isolation,
-  supported-kind and sensitive-field exclusions.
-- **Dependencies:** collector persistence and Module 1 resource inventory.
+  migration-chain rollback passed in CI. Draft PR #48 (bounded replica
+  slice) passed all nine CI jobs (run 53165788427) but was superseded by
+  this change, which preserves its commits, expands the surface above,
+  and records its own exact-commit CI results in its PR description. No
+  Kubernetes cluster was used at any point; deterministic fixtures and
+  fake API servers only.
+- **Missing for full acceptance:** nothing within the documented surface —
+  remaining gates are the independent review of this change, passing CI on
+  its exact commit, and merge. The separate Phase 4 live-cluster
+  verification blocker is preserved unchanged (NOT VERIFIED).
+- **Required tests:** deterministic fixtures, drift lifecycle, tenant
+  isolation, supported-kind and sensitive-field exclusions — all present
+  (engine unit tests per field, collector capture/exclusion tests,
+  PostgreSQL integration lifecycle/tenant tests, strict-decode env-value
+  rejection at ingestion and baseline creation).
+- **Dependencies:** collector persistence and Module 1 resource inventory (met).
 - **Acceptance:** a complete documented supported surface with reproducible
-  findings, evidence and tenant-safe lifecycle; not met until expanded,
+  findings, evidence and tenant-safe lifecycle; met when this change is
   reviewed, CI-passing, and merged.
 
 ### Phase 6 — Module 3: upgrade readiness
