@@ -31,7 +31,9 @@ Phase 4's read-only collector implementation and token-rotation fix are
 merged in PRs #43–#44, but live disposable-cluster verification remains
 **NOT VERIFIED** and Phase 4 is not production-complete. ADR-0001 remains
 Proposed: the production identity-provider choice, account provisioning, and
-real-provider login are still awaiting owner approval. Do not treat completed
+real-provider login are still awaiting owner approval. (A loopback-only
+local Keycloak now provides development-machine sign-in against a
+synthetic demo tenant; it is not the production provider decision.) Do not treat completed
 Phase 5 or Phase 6 modules as proof that the overall product is production
 ready. See `docs/roadmap/MASTER_IMPLEMENTATION_PLAN.md` for phase evidence
 and acceptance criteria.

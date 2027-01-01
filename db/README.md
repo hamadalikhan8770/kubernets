@@ -48,6 +48,14 @@ PostgreSQL schema for KubeService Report. Entities follow the Notion
 - `tests/tenant_isolation.sql` — integration test proving provider
   isolation, customer scoping, blocked cross-tenant inserts, and
   append-only audit rows. Runs in one transaction, rolled back.
+- `seeds/local_demo_tenant.sql` — LOCAL DEVELOPMENT ONLY repeatable
+  seed (not a migration): one clearly-labelled synthetic provider +
+  customer and the three demo users mirroring the local Keycloak
+  realm (`deploy/keycloak/realm-template.json`), so `tenanttx`
+  membership checks pass for local demo logins. Creates no clusters.
+  Applied by `scripts/dev.ps1`/`dev.sh` as the admin user after
+  migrations; safe to re-run (`ON CONFLICT DO NOTHING`); never apply
+  to a non-local database.
 
 ## Local usage
 

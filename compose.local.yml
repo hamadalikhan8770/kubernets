@@ -1,19 +1,83 @@
 # Local development override (Windows 11 + Docker Desktop; zero cost).
+# Also works on Linux/macOS with Docker Engine/Compose.
 #
 # Usage (from the repo root):
-#   docker compose -f docker-compose.yml -f compose.local.yml --profile emulator up -d
+#   docker compose -f docker-compose.yml -f compose.local.yml up -d
 # or simply run .\scripts\dev.ps1 (see docs/local-development.md).
 #
-# This file only ADDS the AWS Emulator service (behind the
-# `emulator` profile, so the default stack is unchanged). The
-# postgres and api services keep their exact base-compose
-# configuration — in particular the restricted kubeservice_app
-# runtime DSN and fail-closed behaviour with no OIDC_* set.
-# Emulator-backed OIDC verification is exercised with the API
-# running on the host (`go run`), as documented in
-# docs/local-development.md; nothing here weakens or bypasses
-# JWT verification.
+# This file ADDS:
+#   * the local Keycloak OIDC service (default stack — dashboard login
+#     depends on it; bound to 127.0.0.1:8180 only, pinned image,
+#     realm imported on first boot from deploy/keycloak/), and
+#   * the API's OIDC_* verification settings for that local Keycloak
+#     realm (issuer is the browser-facing http://localhost:8180 URL so
+#     it matches the tokens' iss claim exactly; JWKS is fetched over
+#     the internal Compose network at keycloak:8080).
+# plus the AWS Emulator service behind the `emulator` profile (fully
+# optional; dashboard login does NOT depend on it).
+#
+# The postgres service keeps its exact base-compose configuration —
+# in particular the restricted kubeservice_app runtime DSN. The base
+# docker-compose.yml deliberately still has NO OIDC_* (fail-closed
+# without an explicitly configured issuer); local login configuration
+# lives here only. Nothing here weakens or bypasses JWT verification:
+# the API verifies Keycloak-issued RS256 tokens exactly as in CI.
 services:
+  keycloak:
+    # Pinned version (no floating tag). Local development only.
+    image: quay.io/keycloak/keycloak:26.8.4
+    # Entrypoint substitutes the generated demo-user passwords from
+    # the environment into the committed realm template (no password
+    # is ever committed) and imports the realm on first boot only.
+    entrypoint: ["/bin/bash", "/opt/keycloak-import-templates/entrypoint.sh"]
+    command: ["start"]
+    environment:
+      # Bootstrap admin for the LOCAL Keycloak admin console only
+      # (http://localhost:8180/admin/). Generated into the gitignored
+      # .env by scripts/dev.ps1 / dev.sh; never commit real values.
+      KC_BOOTSTRAP_ADMIN_USERNAME: "${KEYCLOAK_ADMIN_USERNAME:-kubeservice-idp-admin}"
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${KEYCLOAK_ADMIN_PASSWORD:?KEYCLOAK_ADMIN_PASSWORD must be set in your environment (see .env.example; scripts/dev.ps1 generates it)}"
+      # Demo realm-user passwords (substituted into the realm import
+      # by the entrypoint; see deploy/keycloak/entrypoint.sh).
+      KEYCLOAK_DEMO_PROVIDER_ADMIN_PASSWORD: "${KEYCLOAK_DEMO_PROVIDER_ADMIN_PASSWORD:?KEYCLOAK_DEMO_PROVIDER_ADMIN_PASSWORD must be set in your environment (see .env.example; scripts/dev.ps1 generates it)}"
+      KEYCLOAK_DEMO_PROVIDER_OPERATOR_PASSWORD: "${KEYCLOAK_DEMO_PROVIDER_OPERATOR_PASSWORD:?KEYCLOAK_DEMO_PROVIDER_OPERATOR_PASSWORD must be set in your environment (see .env.example; scripts/dev.ps1 generates it)}"
+      KEYCLOAK_DEMO_CUSTOMER_VIEWER_PASSWORD: "${KEYCLOAK_DEMO_CUSTOMER_VIEWER_PASSWORD:?KEYCLOAK_DEMO_CUSTOMER_VIEWER_PASSWORD must be set in your environment (see .env.example; scripts/dev.ps1 generates it)}"
+      # Public base URL as seen by the browser. Tokens carry iss =
+      # http://localhost:8180/realms/kubeservice-local; the API's
+      # OIDC_ISSUER below must match that string exactly.
+      KC_HOSTNAME: "http://localhost:8180"
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      # Localhost-only publish: never expose Keycloak to the network.
+      - "127.0.0.1:${KEYCLOAK_HOST_PORT:-8180}:8080"
+    volumes:
+      # Persist the embedded H2 database (realm, users, keys) across
+      # restarts. Deleted only by `docker compose down -v`.
+      - keycloak-data:/opt/keycloak/data/h2
+      - ./deploy/keycloak:/opt/keycloak-import-templates:ro
+    # Keycloak guidance: always set a memory limit (JVM heap is sized
+    # as a percentage of container memory).
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "bash /opt/keycloak-import-templates/healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      # First boot imports the realm; give discovery time to come up.
+      start_period: 90s
+
+  api:
+    environment:
+      # Verify tokens issued by the LOCAL Keycloak realm above.
+      # OIDC_ISSUER must equal the tokens' iss (browser-facing
+      # localhost URL). JWKS is fetched internally (keycloak:8080)
+      # so the API container never depends on host port 8180.
+      OIDC_ISSUER: "http://localhost:8180/realms/kubeservice-local"
+      OIDC_AUDIENCE: "kubeservice-api"
+      OIDC_JWKS_URL: "http://keycloak:8080/realms/kubeservice-local/protocol/openid-connect/certs"
+      OIDC_ALLOWED_ALGS: "RS256"
+
   aws-emulator:
     build:
       context: deploy/docker/aws-emulator
@@ -36,3 +100,6 @@ services:
       # resources themselves are in-memory and are lost when the
       # container stops (upstream behaviour).
       - ./.aws-emulator:/home/emulator/.aws/emulator
+
+volumes:
+  keycloak-data:

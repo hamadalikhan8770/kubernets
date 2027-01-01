@@ -5,35 +5,40 @@
 .DESCRIPTION
     Prepares and starts the whole local stack at zero cost:
       * PostgreSQL 16 (Docker, compose service "postgres")
+      * Local Keycloak OIDC (Docker, compose service "keycloak",
+        127.0.0.1:8180 only, pinned image) with realm
+        kubeservice-local, public PKCE client and three demo users
       * Go API (Docker by default; see -HostApi for host mode)
       * Collector is opt-in via the Compose "collector" profile
-      * AWS Emulator (Docker, profile "emulator", 127.0.0.1:9297 only)
-        with a seeded local Cognito pool / app client / dev user
+      * AWS Emulator (Docker, profile "emulator", 127.0.0.1:9297 only;
+        optional and separate from dashboard login)
       * Next.js frontend dev server on http://localhost:3000 (host)
 
     On first run it creates a gitignored .env from .env.example with
-    freshly generated LOCAL-ONLY passwords, applies pending up migrations
-    as the admin user (tracked in a local-only table
-    so re-runs are safe), seeds the emulator, and verifies the
-    /healthz and frontend responses.
+    freshly generated LOCAL-ONLY passwords (PostgreSQL + Keycloak
+    admin + demo users), applies pending up migrations as the admin
+    user (tracked in a local-only table so re-runs are safe), seeds
+    the synthetic local demo tenant, waits for the Keycloak realm,
+    writes the OIDC configuration the dashboard/API need, and
+    verifies the /healthz and frontend responses.
 
     Security posture is unchanged by this script: the Docker API
-    still connects as the restricted kubeservice_app role and runs
-    fail-closed without OIDC_* (401 on protected routes). No fake
-    authentication and no verification bypass is introduced. The
-    AWS Emulator drops Cognito PreTokenGeneration V2_0 custom
-    claims (aws/aws-emulator issue #324), so an emulator-issued
-    token has no provider_id/role/customer_id claims and the API
-    correctly fails closed for it -- see docs/local-development.md.
+    still connects as the restricted kubeservice_app role. Dashboard
+    login is real: the browser authenticates at the local Keycloak,
+    the frontend exchanges the code (PKCE S256, state, nonce) and
+    stores the access token in an HttpOnly cookie, and the API
+    verifies that token (signature, issuer, audience, expiry, tenant
+    claims) exactly as in CI. No fake authentication and no
+    verification bypass is introduced. Emulator-issued tokens still
+    fail closed (no tenant claims; aws/aws-emulator issue #324) --
+    see docs/local-development.md.
 
 .PARAMETER HostApi
     Run the Go API on the host with `go run` instead of in Docker,
-    wired to the emulator (OIDC_* from .env.local + the emulator
-    CA). On Windows this imports the emulator CA into the current
-    user's root store so Go's Windows verifier can fetch JWKS over
-    HTTPS (remove it afterwards; instructions are printed). Use
-    this mode only to smoke-test token verification locally;
-    emulator tokens still fail closed at the tenant/role layer.
+    wired to the local Keycloak (OIDC_* from .env.local; JWKS over
+    http://localhost:8180, so no certificate-store changes are
+    needed). Demo-user logins then work end-to-end in host mode
+    exactly as in Docker mode.
 
 .PARAMETER SkipFrontend
     Do not install dependencies or start the Next.js dev server.
@@ -216,7 +221,7 @@ if (!(Test-Path -LiteralPath '.env')) {
     Copy-Item -LiteralPath '.env.example' -Destination '.env'
     Write-Ok 'Created .env from .env.example'
 }
-foreach ($key in @('POSTGRES_PASSWORD', 'KUBESERVICE_APP_PASSWORD')) {
+foreach ($key in @('POSTGRES_PASSWORD', 'KUBESERVICE_APP_PASSWORD', 'KEYCLOAK_ADMIN_PASSWORD', 'KEYCLOAK_DEMO_PROVIDER_ADMIN_PASSWORD', 'KEYCLOAK_DEMO_PROVIDER_OPERATOR_PASSWORD', 'KEYCLOAK_DEMO_CUSTOMER_VIEWER_PASSWORD')) {
     $val = Get-DotEnvValue -Path '.env' -Key $key
     if ([string]::IsNullOrWhiteSpace($val)) {
         Set-DotEnvValue -Path '.env' -Key $key -Value (New-LocalPassword)
@@ -235,14 +240,14 @@ if (!$SkipEmulator) { $composeArgs += @('--profile', 'emulator') }
 
 Write-Step 'Starting Docker services (first run builds images and can take a few minutes)'
 if ($HostApi) {
-    $upArgs = @('up', '-d', 'postgres')
+    $upArgs = @('up', '-d', 'postgres', 'keycloak')
     if (!$SkipEmulator) { $upArgs += 'aws-emulator' }
     & docker @composeArgs @upArgs
 } else {
     & docker @composeArgs up -d --build
 }
 if ($LASTEXITCODE -ne 0) {
-    Write-Fatal 'docker compose up failed. See output above; common causes: Docker Desktop not ready, ports 5432/8080/9297 already in use.'
+    Write-Fatal 'docker compose up failed. See output above; common causes: Docker Desktop not ready, ports 5432/8080/8180/9297 already in use.'
     Write-Host ''
     Write-Host 'Rerun .\scripts\dev.ps1 after fixing the above.' -ForegroundColor Red
     exit 1
@@ -257,6 +262,31 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 if ($pgReady) { Write-Ok 'PostgreSQL is accepting connections (pg_isready)' }
 else { Write-Fatal 'PostgreSQL did not become ready within 60s. Check: docker compose -f docker-compose.yml -f compose.local.yml logs postgres' }
+
+# ---------------------------------------------------------------------------
+# 3b. Local Keycloak: wait for realm readiness, write OIDC config
+# ---------------------------------------------------------------------------
+$keycloakReady = $false
+Write-Step 'Waiting for local Keycloak realm kubeservice-local (http://localhost:8180)'
+$kcDeadline = (Get-Date).AddSeconds(180)
+while ((Get-Date) -lt $kcDeadline -and !$keycloakReady) {
+    try {
+        $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:8180/realms/kubeservice-local/.well-known/openid-configuration' -TimeoutSec 5
+        if ($r.StatusCode -eq 200 -and $r.Content -match 'kubeservice-local') { $keycloakReady = $true }
+    } catch { }
+    if (!$keycloakReady) { Start-Sleep -Seconds 3 }
+}
+if ($keycloakReady) { Write-Ok 'Keycloak discovery endpoint is serving realm kubeservice-local' }
+else { Write-Warn2 'Keycloak did not become ready within 180s. Logs: docker compose -f docker-compose.yml -f compose.local.yml logs keycloak' }
+
+if (!(Test-Path -LiteralPath '.env.local')) {
+    Set-Content -LiteralPath '.env.local' -Value '# Local development only -- generated by scripts/dev.ps1. Gitignored; never commit.' -Encoding ascii
+}
+Set-DotEnvValue -Path '.env.local' -Key 'OIDC_ISSUER' -Value 'http://localhost:8180/realms/kubeservice-local'
+Set-DotEnvValue -Path '.env.local' -Key 'OIDC_AUDIENCE' -Value 'kubeservice-api'
+Set-DotEnvValue -Path '.env.local' -Key 'OIDC_JWKS_URL' -Value 'http://localhost:8180/realms/kubeservice-local/protocol/openid-connect/certs'
+Set-DotEnvValue -Path '.env.local' -Key 'OIDC_ALLOWED_ALGS' -Value 'RS256'
+Write-Ok 'Wrote local Keycloak OIDC_* values to gitignored .env.local (host API mode)'
 
 function Invoke-Psql([string]$Sql, [switch]$Capture) {
     $out = $Sql | & docker @composeArgs exec -T postgres psql -U kubeservice -d kubeservice -v ON_ERROR_STOP=1 -q -t -A 2>&1
@@ -323,6 +353,25 @@ if (!$SkipMigrations -and $pgReady) {
         Write-Ok "Migrations done ($applied applied, $skipped already recorded)"
     } catch {
         Write-Fatal $_.Exception.Message
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 4b. Local demo tenant seed (synthetic; repeatable; no clusters)
+#     Provisioned users rows must match the Keycloak demo users'
+#     (provider_id, oidc_subject, role, customer) or tenanttx fails
+#     closed -- see db/seeds/local_demo_tenant.sql.
+# ---------------------------------------------------------------------------
+if ($pgReady) {
+    Write-Step 'Seeding local demo tenant (synthetic only; repeatable)'
+    try {
+        Get-Content -Raw -LiteralPath 'db\seeds\local_demo_tenant.sql' | & docker @composeArgs exec -T postgres psql -U kubeservice -d kubeservice -v ON_ERROR_STOP=1 -q 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Demo tenant seed failed. If migrations were skipped, rerun without -SkipMigrations once. See docs/local-development.md.'
+        }
+        Write-Ok 'Local demo tenant present (synthetic provider/customer + 3 demo users; no clusters seeded)'
+    } catch {
+        Write-Warn2 $_.Exception.Message
     }
 }
 
@@ -417,22 +466,18 @@ if (!$SkipEmulator) {
             $pwResult = Invoke-AwsCognito @('admin-set-user-password', '--user-pool-id', $poolId, '--username', $devUser, '--password', $devPass, '--permanent')
             if ($null -eq $pwResult) { throw 'admin-set-user-password failed in the emulator.' }
 
-            # Persist the values this machine needs (all gitignored).
-            $issuer = "https://cognito-idp.$Region.amazonaws.com/$poolId"
-            $jwksUrl = "https://127.0.0.1:$EmulatorPort/$poolId/.well-known/jwks.json"
-            $localLines = @(
-                '# Local development only -- generated by scripts/dev.ps1. Gitignored; never commit.',
-                'EMULATOR_DEV_USERNAME=' + $devUser,
-                'EMULATOR_DEV_PASSWORD=' + $devPass,
-                "EMULATOR_REGION=$Region",
-                "OIDC_ISSUER=$issuer",
-                "OIDC_AUDIENCE=$clientId",
-                "OIDC_JWKS_URL=$jwksUrl",
-                'OIDC_ALLOWED_ALGS=RS256,ES256'
-            )
-            Set-Content -LiteralPath '.env.local' -Value $localLines -Encoding ascii
+            # Persist emulator values only (all gitignored). OIDC_*
+            # in .env.local belongs to local Keycloak (step 3b) and
+            # is deliberately not overwritten here: dashboard login
+            # uses Keycloak; emulator tokens have no tenant claims.
+            if (!(Test-Path -LiteralPath '.env.local')) {
+                Set-Content -LiteralPath '.env.local' -Value '# Local development only -- generated by scripts/dev.ps1. Gitignored; never commit.' -Encoding ascii
+            }
+            Set-DotEnvValue -Path '.env.local' -Key 'EMULATOR_DEV_USERNAME' -Value $devUser
+            Set-DotEnvValue -Path '.env.local' -Key 'EMULATOR_DEV_PASSWORD' -Value $devPass
+            Set-DotEnvValue -Path '.env.local' -Key 'EMULATOR_REGION' -Value $Region
             $seeded = $true
-            Write-Ok "Seeded pool $poolId, client $clientId, user $devUser (values in gitignored .env.local)"
+            Write-Ok "Seeded pool $poolId, client $clientId, user $devUser (values in gitignored .env.local)" "
 
             # Smoke sign-in so account/pool problems surface now, not later.
             $auth = Invoke-AwsCognito @('initiate-auth', '--client-id', $clientId, '--auth-flow', 'USER_PASSWORD_AUTH', '--auth-parameters', "USERNAME=$devUser,PASSWORD=$devPass")
@@ -478,25 +523,14 @@ if ($HostApi) {
         $v = Get-DotEnvValue -Path '.env.local' -Key $k
         if ($v) { [Environment]::SetEnvironmentVariable($k, $v, 'Process') }
     }
-    if ($seeded) {
-        $env:SSL_CERT_FILE = $emuCa
-        if ($env:OS -eq 'Windows_NT' -and (Test-Path -LiteralPath $emuCa)) {
-            # Go on Windows uses the Windows certificate store and
-            # ignores SSL_CERT_FILE. Importing the LOCAL emulator CA
-            # into the current user's store lets JWKS HTTPS verify.
-            # This affects only this user profile on this machine.
-            try {
-                $cert = Import-Certificate -FilePath $emuCa -CertStoreLocation 'Cert:\CurrentUser\Root' -ErrorAction Stop
-                Write-Warn2 "Imported emulator CA into Cert:\CurrentUser\Root (thumbprint $($cert.Thumbprint)). To remove: Remove-Item Cert:\CurrentUser\Root\$($cert.Thumbprint) -- see docs/local-development.md."
-            } catch {
-                Write-Warn2 'Could not import the emulator CA into the Windows user store; JWKS fetch may fail and the API will fail closed (safe). Details in docs/local-development.md.'
-            }
-        }
+    if ($keycloakReady) {
+        Write-Ok 'Host API will verify local Keycloak tokens (OIDC_* from .env.local; JWKS over http://localhost:8180)'
     } else {
-        Write-Warn2 'Emulator not seeded: host API will start without OIDC_* and fail closed (401) by design.'
+        Write-Warn2 'Local Keycloak did not become ready: host API will start without OIDC_* and fail closed (401) by design.'
         Remove-Item Env:OIDC_ISSUER -ErrorAction SilentlyContinue
         Remove-Item Env:OIDC_AUDIENCE -ErrorAction SilentlyContinue
         Remove-Item Env:OIDC_JWKS_URL -ErrorAction SilentlyContinue
+        Remove-Item Env:OIDC_ALLOWED_ALGS -ErrorAction SilentlyContinue
     }
     $apiProc = Start-Process -FilePath 'go' -ArgumentList @('run', './services/api/cmd/server') `
         -WorkingDirectory $repoRoot -PassThru -WindowStyle Hidden `
@@ -505,7 +539,7 @@ if ($HostApi) {
     Set-Content -LiteralPath (Join-Path $repoRoot '.local\api-host.pid') -Value $apiProc.Id -Encoding ascii
     Write-Ok "Host API starting (PID $($apiProc.Id), logs in .local\logs\api-host.*.log)"
 } else {
-    Write-Step 'API runs in Docker (OIDC unset there by design: protected routes fail closed with 401)'
+    Write-Step 'API runs in Docker (verifies local Keycloak tokens via compose.local.yml OIDC_*)'
 }
 
 Write-Step 'Verifying API health endpoint http://localhost:8080/healthz'
@@ -549,6 +583,17 @@ if (!$SkipFrontend) {
             Write-Ok 'Updated app\.env.local to use server-only API_BASE_URL; other settings were preserved'
         }
     }
+    foreach ($kv in @(
+        @{ K = 'APP_BASE_URL'; V = 'http://localhost:3000' },
+        @{ K = 'OIDC_AUTHORIZATION_ENDPOINT'; V = 'http://localhost:8180/realms/kubeservice-local/protocol/openid-connect/auth' },
+        @{ K = 'OIDC_TOKEN_ENDPOINT'; V = 'http://localhost:8180/realms/kubeservice-local/protocol/openid-connect/token' },
+        @{ K = 'OIDC_ISSUER'; V = 'http://localhost:8180/realms/kubeservice-local' },
+        @{ K = 'OIDC_JWKS_URI'; V = 'http://localhost:8180/realms/kubeservice-local/protocol/openid-connect/certs' },
+        @{ K = 'OIDC_CLIENT_ID'; V = 'kubeservice-local-app' }
+    )) {
+        Set-DotEnvValue -Path $appEnvPath -Key $kv.K -Value $kv.V
+    }
+    Write-Ok 'Configured app/.env.local for local Keycloak login (server-only OIDC settings; public client, no secret)'
     if ($script:FatalProblems.Count -eq 0) {
         $feProc = Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', 'npm run dev') `
             -WorkingDirectory (Join-Path $repoRoot 'app') -PassThru -WindowStyle Hidden `
@@ -569,12 +614,15 @@ if (!$SkipFrontend) {
 # ---------------------------------------------------------------------------
 Write-Host ''
 Write-Host 'Local stack summary' -ForegroundColor Cyan
-Write-Host '  Frontend : http://localhost:3000   (dashboard/OIDC scaffolding; provider not configured)'
+Write-Host '  Frontend : http://localhost:3000   (sign in with a local Keycloak demo user)'
+Write-Host '  Keycloak : http://localhost:8180/realms/kubeservice-local/   (admin console: http://localhost:8180/admin/)'
+Write-Host '             demo users: admin@kubeservice.local (provider_admin), operator@kubeservice.local (provider_operator),'
+Write-Host '             viewer@kubeservice.local (customer_viewer); passwords in gitignored .env (KEYCLOAK_DEMO_*)'
 Write-Host '  API      : http://localhost:8080/healthz'
 Write-Host '  API auth : ' -NoNewline
-if ($HostApi) { Write-Host 'host go run + emulator OIDC (tokens fail closed: no custom claims -- expected)' }
-else { Write-Host 'Docker, OIDC unset by design (protected routes 401 until a real issuer is configured)' }
-if (!$SkipEmulator) { Write-Host "  Emulator : https://127.0.0.1:$EmulatorPort/__admin/health (localhost only; state resets on stop)" }
+if ($HostApi) { Write-Host 'host go run + local Keycloak verification (JWKS http://localhost:8180)' }
+else { Write-Host 'Docker + local Keycloak verification (JWKS internal keycloak:8080)' }
+if (!$SkipEmulator) { Write-Host "  Emulator : https://127.0.0.1:$EmulatorPort/__admin/health (optional; not used for login; state resets on stop)" }
 Write-Host "  Postgres : localhost:$postgresHostPort (admin kubeservice / runtime kubeservice_app; passwords in gitignored .env)"
 Write-Host ''
 Write-Host 'Stop everything:  .\scripts\stop.ps1' -ForegroundColor Cyan

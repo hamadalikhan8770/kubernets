@@ -124,6 +124,10 @@ jobs:
           # credentials and grant nothing: no service is started.
           POSTGRES_PASSWORD: ci-dummy-validation
           KUBESERVICE_APP_PASSWORD: ci-dummy-validation
+          KEYCLOAK_ADMIN_PASSWORD: ci-dummy-validation
+          KEYCLOAK_DEMO_PROVIDER_ADMIN_PASSWORD: ci-dummy-validation
+          KEYCLOAK_DEMO_PROVIDER_OPERATOR_PASSWORD: ci-dummy-validation
+          KEYCLOAK_DEMO_CUSTOMER_VIEWER_PASSWORD: ci-dummy-validation
         run: |
           set -euo pipefail
           mkdir -p .local/collector
@@ -187,6 +191,8 @@ jobs:
         run: pwsh -NoProfile -File scripts/tests/test-local-password.ps1
       - name: Test dev.sh Cognito JSON parsing snippets
         run: ./scripts/tests/test-cognito-parsing.sh
+      - name: Test Keycloak realm entrypoint rendering
+        run: ./scripts/tests/test-keycloak-entrypoint.sh
 
   helm:
     name: Helm lint + template (collector chart)
@@ -330,3 +336,43 @@ jobs:
           cat /tmp/integration-test.log
           grep -E '_test\.go:[0-9]+:' /tmp/integration-test.log | while IFS= read -r line; do echo "::error::$line"; done
           exit "$code"
+
+  keycloak-smoke:
+    # Additional job (existing required context names unchanged):
+    # starts the REAL local Keycloak service from compose.local.yml
+    # (pinned image, loopback-only) and runs authorization-code +
+    # PKCE flows for the three demo users, verifying tokens against
+    # the realm JWKS and asserting tenant claims. Passwords are
+    # generated fresh in CI and never leave the runner.
+    name: Keycloak local OIDC smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Generate throwaway local Keycloak passwords (CI only)
+        run: |
+          gen() { head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; }
+          {
+            echo "KEYCLOAK_ADMIN_PASSWORD=$(gen)"
+            echo "KEYCLOAK_DEMO_PROVIDER_ADMIN_PASSWORD=$(gen)"
+            echo "KEYCLOAK_DEMO_PROVIDER_OPERATOR_PASSWORD=$(gen)"
+            echo "KEYCLOAK_DEMO_CUSTOMER_VIEWER_PASSWORD=$(gen)"
+          } >> "$GITHUB_ENV"
+      - name: Start local Keycloak (loopback only)
+        env:
+          POSTGRES_PASSWORD: ci-dummy-validation
+          KUBESERVICE_APP_PASSWORD: ci-dummy-validation
+        run: docker compose -f docker-compose.yml -f compose.local.yml up -d keycloak
+      - name: Run OIDC smoke test against local Keycloak
+        env:
+          KEYCLOAK_BASE_URL: http://localhost:8180
+        run: node scripts/tests/keycloak-oidc-smoke.mjs
+      - name: Stop local Keycloak
+        if: always()
+        env:
+          POSTGRES_PASSWORD: ci-dummy-validation
+          KUBESERVICE_APP_PASSWORD: ci-dummy-validation
+        run: docker compose -f docker-compose.yml -f compose.local.yml down -v

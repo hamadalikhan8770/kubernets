@@ -1,0 +1,228 @@
+{
+  "id": "kubeservice-local",
+  "realm": "kubeservice-local",
+  "displayName": "KubeService Local (development only)",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "editUsernameAllowed": false,
+  "verifyEmail": false,
+  "bruteForceProtected": true,
+  "permanentLockout": false,
+  "maxFailureWaitSeconds": 900,
+  "minimumQuickLoginWaitSeconds": 60,
+  "waitIncrementSeconds": 60,
+  "quickLoginCheckMilliSeconds": 1000,
+  "maxDeltaTimeSeconds": 43200,
+  "failureFactor": 30,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 36000,
+  "offlineSessionIdleTimeout": 2592000,
+  "accessTokenLifespan": 300,
+  "accessCodeLifespan": 60,
+  "accessCodeLifespanLogin": 1800,
+  "defaultSignatureAlgorithm": "RS256",
+  "roles": {
+    "realm": [
+      {
+        "name": "provider_admin",
+        "description": "LOCAL DEMO ONLY - synthetic provider administrator"
+      },
+      {
+        "name": "provider_operator",
+        "description": "LOCAL DEMO ONLY - synthetic provider operator"
+      },
+      {
+        "name": "customer_viewer",
+        "description": "LOCAL DEMO ONLY - synthetic customer viewer"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "id": "c1000000-0000-4000-8000-000000000001",
+      "clientId": "kubeservice-local-app",
+      "name": "KubeService Local Dashboard",
+      "description": "Local development only. Public OIDC client for the Next.js dashboard (authorization code flow with PKCE S256, no client secret).",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "authorizationServicesEnabled": false,
+      "oauth2DeviceAuthorizationGrantEnabled": false,
+      "redirectUris": [
+        "http://localhost:3000/api/auth/callback"
+      ],
+      "webOrigins": [
+        "http://localhost:3000"
+      ],
+      "defaultClientScopes": [
+        "web-origins",
+        "acr",
+        "profile",
+        "roles",
+        "email"
+      ],
+      "optionalClientScopes": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:3000/*",
+        "access.token.lifespan": "300"
+      },
+      "protocolMappers": [
+        {
+          "name": "kubeservice-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "kubeservice-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "provider_id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "provider_id",
+            "claim.name": "provider_id",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "multivalued": "false",
+            "aggregate.attrs": "false"
+          }
+        },
+        {
+          "name": "customer_id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "customer_id",
+            "claim.name": "customer_id",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "multivalued": "false",
+            "aggregate.attrs": "false"
+          }
+        },
+        {
+          "name": "role",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "role",
+            "claim.name": "role",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "multivalued": "false",
+            "aggregate.attrs": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "id": "b1000000-0000-4001-8000-000000000001",
+      "username": "admin@kubeservice.local",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "admin@kubeservice.local",
+      "firstName": "Local Demo",
+      "lastName": "Provider Admin",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "__KEYCLOAK_DEMO_PROVIDER_ADMIN_PASSWORD__",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "provider_admin"
+      ],
+      "attributes": {
+        "provider_id": [
+          "a1000000-0000-4000-8000-000000000001"
+        ],
+        "role": [
+          "provider_admin"
+        ]
+      }
+    },
+    {
+      "id": "b1000000-0000-4001-8000-000000000002",
+      "username": "operator@kubeservice.local",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "operator@kubeservice.local",
+      "firstName": "Local Demo",
+      "lastName": "Provider Operator",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "__KEYCLOAK_DEMO_PROVIDER_OPERATOR_PASSWORD__",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "provider_operator"
+      ],
+      "attributes": {
+        "provider_id": [
+          "a1000000-0000-4000-8000-000000000001"
+        ],
+        "role": [
+          "provider_operator"
+        ]
+      }
+    },
+    {
+      "id": "b1000000-0000-4001-8000-000000000003",
+      "username": "viewer@kubeservice.local",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "viewer@kubeservice.local",
+      "firstName": "Local Demo",
+      "lastName": "Customer Viewer",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "__KEYCLOAK_DEMO_CUSTOMER_VIEWER_PASSWORD__",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "customer_viewer"
+      ],
+      "attributes": {
+        "provider_id": [
+          "a1000000-0000-4000-8000-000000000001"
+        ],
+        "customer_id": [
+          "a1000000-0000-4000-8000-000000000002"
+        ],
+        "role": [
+          "customer_viewer"
+        ]
+      }
+    }
+  ]
+}
