@@ -439,7 +439,14 @@ async function loginForAccessToken({ username, password }) {
     const value = m[0].match(/\bvalue="([^"]*)"/i)?.[1] ?? "";
     if (name) hidden[name] = value;
   }
-  const body = new URLSearchParams({ username, password, ...hidden });
+  const body = new URLSearchParams({
+    username,
+    password,
+    credentialId: hidden.credentialId ?? "",
+    ...hidden,
+    username,
+    password,
+  });
   const loginRes = await fetch(kcTransport(action), {
     method: "POST",
     redirect: "manual",
@@ -525,7 +532,14 @@ async function loginViaNext(user) {
     method: "POST",
     redirect: "manual",
     headers: { Cookie: cookieHeader(kcJar), "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ username: user.username, password: user.password(), ...hidden }),
+    body: new URLSearchParams({
+      username: user.username,
+      password: user.password(),
+      credentialId: hidden.credentialId ?? "",
+      ...hidden,
+      username: user.username,
+      password: user.password(),
+    }),
   });
   cookieJarCapture(loginPost, kcJar);
   if (![302, 303].includes(loginPost.status)) {
