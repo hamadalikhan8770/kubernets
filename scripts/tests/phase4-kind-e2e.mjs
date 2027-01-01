@@ -641,6 +641,8 @@ async function startStack() {
     "  api:",
     "    ports: !override",
     `      - "127.0.0.1:${API_HOST_PORT}:8080"`,
+    "    environment:",
+    `      OIDC_ISSUER: "http://localhost:${KC_HOST_PORT}/realms/kubeservice-local"`,
     "  keycloak:",
     "    ports: !override",
     `      - "127.0.0.1:${KC_HOST_PORT}:8080"`,
