@@ -667,6 +667,9 @@ async function startStack() {
   }
   const envFilePresent = fs.existsSync(path.join(ROOT, ".env"));
   console.log(`INFO: compose env parity (values never printed): ${JSON.stringify(parity)}; KC_HOSTNAME=${kcEnv.KC_HOSTNAME}; repo-root .env present=${envFilePresent}`);
+  assert.ok(Object.values(parity).every(Boolean),
+    `compose env parity mismatch (values never printed): ${JSON.stringify(parity)}; repo-root .env present=${envFilePresent}`);
+  assert.equal(kcEnv.KC_HOSTNAME, `http://localhost:${KC_HOST_PORT}`, "KC_HOSTNAME override must resolve to the harness port");
   return `postgres migrations=${files.length} + demo seed; keycloak+api healthy (project ${COMPOSE_PROJECT})`;
 }
 

@@ -545,7 +545,7 @@ jobs:
           node scripts/tests/phase4-kind-e2e.mjs > /tmp/phase4-e2e.log 2>&1
           code=$?
           cat /tmp/phase4-e2e.log
-          grep -E '(FAIL:|ERROR:|AssertionError|did not become ready|exited [0-9]+:|must |Error:)' /tmp/phase4-e2e.log | tail -15 | while IFS= read -r line; do
+          grep -E '(FAIL:|ERROR:|AssertionError|did not become ready|exited [0-9]+:|must |Error:|INFO: compose env parity|Keycloak error:)' /tmp/phase4-e2e.log | tail -15 | while IFS= read -r line; do
             clean=${line//%/\\%25}
             clean=${clean//$'\r'/}
             echo "::error title=Phase 4 e2e::$clean"
