@@ -1,6 +1,7 @@
 # Dependencies / build output
 node_modules/
 .next/
+next-env.d.ts
 dist/
 build/
 out/
@@ -30,6 +31,9 @@ __pycache__/
 .env
 .env.*
 !.env.example
+!.env.local.example
+.aws-emulator/
+.local/
 *.pem
 *.key
 id_rsa*
@@ -54,3 +58,4 @@ postgres-data/
 Thumbs.db
 *.log
 tmp/
+*.tsbuildinfo

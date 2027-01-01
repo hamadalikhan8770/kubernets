@@ -29,6 +29,18 @@ and no collection of Secret contents by default.
 | `scripts/` | Developer utilities, e.g. structure check |
 
 ## Development
+Run the whole stack locally at zero cost (Windows 11 + Docker Desktop):
+
+```powershell
+.\scripts\dev.ps1    # PostgreSQL + Go API + collector + AWS Emulator + Next.js :3000
+.\scripts\stop.ps1   # stop everything (add -Volumes to wipe local DB data)
+```
+
+Full guide — prerequisites, health checks, emulator limitations (Cognito
+V2_0 custom claims are dropped by the emulator; auth is tested with signed
+test fixtures instead) and troubleshooting: `docs/local-development.md`.
+Linux/macOS: `./scripts/dev.sh` / `./scripts/stop.sh`.
+
 ```bash
 cp .env.example .env   # local only; never commit .env
 ./scripts/check-structure.sh   # scaffold/structure test (KUB-5)

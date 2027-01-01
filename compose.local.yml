@@ -1,0 +1,38 @@
+# Local development override (Windows 11 + Docker Desktop; zero cost).
+#
+# Usage (from the repo root):
+#   docker compose -f docker-compose.yml -f compose.local.yml --profile emulator up -d
+# or simply run .\scripts\dev.ps1 (see docs/local-development.md).
+#
+# This file only ADDS the AWS Emulator service (behind the
+# `emulator` profile, so the default stack is unchanged). The
+# postgres and api services keep their exact base-compose
+# configuration — in particular the restricted kubeservice_app
+# runtime DSN and fail-closed behaviour with no OIDC_* set.
+# Emulator-backed OIDC verification is exercised with the API
+# running on the host (`go run`), as documented in
+# docs/local-development.md; nothing here weakens or bypasses
+# JWT verification.
+services:
+  aws-emulator:
+    build:
+      context: deploy/docker/aws-emulator
+    image: kubeservice-aws-emulator:local
+    profiles: ["emulator"]
+    environment:
+      EMULATOR_TELEMETRY: "off"
+    command: ["-p", "9297", "-t", "off"]
+    # Localhost-only publish: never expose the emulator to the network.
+    ports:
+      - "127.0.0.1:9297:9297"
+    # AWS Emulator guidance caps it at 2 GiB with no swap.
+    mem_limit: 2g
+    memswap_limit: 2g
+    volumes:
+      # Emulator state (per-run generated credentials + CA cert in
+      # 9297\emulator_credentials, 9297\config, 9297\ca.pem) lives in
+      # this gitignored project-local directory so the host AWS CLI
+      # can read the same files the container writes. Emulated
+      # resources themselves are in-memory and are lost when the
+      # container stops (upstream behaviour).
+      - ./.aws-emulator:/home/emulator/.aws/emulator

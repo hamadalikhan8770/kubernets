@@ -14,6 +14,7 @@ require explicit user approval.
 **Repository and engineering foundation: COMPLETE** (KUB-5 scaffold → KUB-6 CI/protection → KUB-7 Docker/Helm → KUB-8 tenant schema → KUB-37/KUB-38/KUB-39 security corrections).
 **Authentication and multi-tenancy foundations: COMPLETE** (KUB-41 JWT/JWKS → KUB-40 middleware → KUB-43 tenant context → KUB-44 connection identity → KUB-42 RBAC → KUB-45 evaluation → KUB-47 hardening; branch protection completed under KUB-46). **KUB-9 (parent epic) is PARKED** in Linear (Todo, unstarted, unassigned; sub-issues proceed as separately approved phases). **Phase 1 (KUB-49): COMPLETE** — server PostgreSQL pool from `DATABASE_URL` (fail-closed 503 degradation, no privileged fallback) + first tenant-scoped read-only route `GET /api/v1/clusters` (`reports.read` + `tenanttx.WithTxReadOnly`, one fixed static SELECT with no bind parameters or request-controlled interpolation, real PostgreSQL 16 integration tests in the required CI job).
 **Phase 2 readiness (authentication foundation): ADR-0001 proposed and documentation-reviewed 2027-01-01, Linear KUB-50 (Backlog, unassigned, parent KUB-9)** — recommends Clerk (managed IdP; JWT-template custom claims `provider_id`/`role`/`customer_id` from backend-writable `public_metadata`) so a real user can log in and access `GET /api/v1/clusters` with the existing verifier unchanged. Review corrections: Clerk Hobby excludes production MFA (Pro $20/mo billed annually is the production floor once MFA is mandatory for `provider_admin`/`provider_operator`); JWT-template tokens are not session-bound (logout/revocation does not invalidate already-issued tokens before `exp`; ≤60s freshness is a conditional bound at the 60s default lifetime, not a guarantee); Cognito Essentials ($0 ≤10,000 direct/social MAU incl. TOTP MFA, Lambda runtime claims) documented as fallback — recommendation retained for Clerk Pro on security/complexity, pending owner decision; **awaiting owner approval — no implementation started, no code changed**. See `docs/adr/0001-oidc-identity-provider.md` §5A.
+**Local development setup: COMPLETE (zero-cost, Windows 11)** — one-command `scripts/dev.ps1` brings up PostgreSQL 16 + Go API (Docker, fail-closed) + collector groundwork + AWS Emulator (localhost-only, seeded Cognito pool) + minimal Next.js shell; full guide in `docs/local-development.md`. Recorded emulator limitation: Cognito PreTokenGeneration V2_0 custom claims are dropped upstream (aws/aws-emulator#324), so emulator tokens lack `provider_id`/`role`/`customer_id` and fail closed — local auth proof uses signed-fixture Go tests + real-PG16 integration tests; no verification bypass added, no application code changed.
 
 ## Issue status
 | Issue | Title | Status |
@@ -83,6 +84,11 @@ Completed:
   2026-12-31). Docker Compose configuration is CI-validated with
   dummy-only env (`docker compose config` + restricted
   `kubeservice_app` DSN assertions, no services started; PR #36).
+  Zero-cost local development setup: one-command Windows startup
+  (`scripts/dev.ps1`) bringing up PostgreSQL + API + collector +
+  AWS Emulator (seeded) + minimal Next.js shell, with tracked
+  migrations and health verification; emulator custom-claims
+  limitation documented (see `docs/local-development.md`).
 
 Not built yet:
 - Frontend application (Next.js/TS dashboard) — `app/` is scaffold only.
