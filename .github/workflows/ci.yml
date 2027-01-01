@@ -113,6 +113,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Validate Docker Compose configuration (dummy env only)
+        env:
+          # Dummy values exist ONLY to satisfy Compose interpolation
+          # validation (${VAR:?...} guards). They are not real
+          # credentials and grant nothing: no service is started.
+          POSTGRES_PASSWORD: ci-dummy-validation
+          KUBESERVICE_APP_PASSWORD: ci-dummy-validation
+        run: |
+          set -euo pipefail
+          # `docker compose config` validates YAML syntax, the Compose
+          # schema, and ${VAR:?} interpolation. It does NOT start
+          # services, pull images, or contact a registry.
+          docker compose -f docker-compose.yml config > /tmp/compose-resolved.yml
+          # Pin the runtime wiring (regression guard for the gap found
+          # at the 2027-01-01 checkpoint): the API must receive the
+          # restricted kubeservice_app DSN via the Compose hostname,
+          # never the PostgreSQL admin credentials.
+          grep -q "postgres://kubeservice_app:" /tmp/compose-resolved.yml
+          grep -q "@postgres:5432/kubeservice" /tmp/compose-resolved.yml
+          if grep -q "OIDC_" /tmp/compose-resolved.yml; then
+            echo "::error::docker-compose.yml must not define OIDC_* variables"
+            exit 1
+          fi
       - name: Build API image
         run: docker build -f services/api/Dockerfile -t kubeservice-api:ci .
       - name: Build collector image
