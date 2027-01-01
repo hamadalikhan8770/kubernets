@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { loadDashboardJson } from "@/lib/dashboard-api";
 
 type Identity = {
   subject: string;
   provider_id: string;
-  customer_id: string;
+  customer_id: string | null;
   role: string;
 };
 
@@ -23,26 +24,37 @@ type Cluster = {
 export default function Home() {
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [clusters, setClusters] = useState<Cluster[]>([]);
-  const [error, setError] = useState("");
+  // Identity and cluster failures are tracked separately: a failed
+  // cluster request must not erase a verified identity (or vice versa).
+  const [identityError, setIdentityError] = useState("");
+  const [clustersError, setClustersError] = useState("");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
     void Promise.all([
-      fetch("/api/backend/api/v1/me", { cache: "no-store" }),
-      fetch("/api/backend/api/v1/clusters", { cache: "no-store" }),
+      loadDashboardJson<Identity>("/api/backend/api/v1/me", "identity"),
+      loadDashboardJson<{ clusters: Cluster[] }>("/api/backend/api/v1/clusters", "clusters"),
     ])
-      .then(async ([meResponse, clustersResponse]) => {
-        if (!meResponse.ok || !clustersResponse.ok) {
-          throw new Error("The API rejected this session.");
+      .then(([me, clustersResult]) => {
+        if (cancelled) return;
+        if (me.status === "ok") {
+          setIdentity(me.data);
+        } else {
+          setIdentityError(me.message);
         }
-        setIdentity((await meResponse.json()) as Identity);
-        const clusterPayload = (await clustersResponse.json()) as { clusters: Cluster[] };
-        setClusters(clusterPayload.clusters);
+        if (clustersResult.status === "ok") {
+          setClusters(clustersResult.data.clusters ?? []);
+        } else {
+          setClustersError(clustersResult.message);
+        }
       })
-      .catch((cause: unknown) => {
-        setError(cause instanceof Error ? cause.message : "Unable to load the dashboard.");
-      })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const logout = () => {
@@ -58,11 +70,14 @@ export default function Home() {
       <main className="shell">
         <section className="topbar">
           <h1>KubeService Report</h1>
+          {identityError ? (
+            <button className="button secondary" type="button" onClick={logout}>Sign out</button>
+          ) : null}
         </section>
         <section className="panel">
           <h2>Sign in</h2>
           <p>Authenticate with the configured OIDC provider to view tenant-scoped clusters.</p>
-          {error ? <p className="error">{error} If your session expired, sign in again.</p> : null}
+          {identityError ? <p className="error">{identityError}</p> : null}
           <Link className="button" href="/login">Continue to sign in</Link>
         </section>
       </main>
@@ -78,12 +93,13 @@ export default function Home() {
 
       <section className="panel">
         <p className="muted">Signed in as <strong>{identity.subject}</strong> · {identity.role}</p>
-        {error ? <p className="error">{error}</p> : null}
       </section>
 
       <section className="panel">
         <h2>Clusters</h2>
-        {clusters.length === 0 ? (
+        {clustersError ? (
+          <p className="error">{clustersError}</p>
+        ) : clusters.length === 0 ? (
           <p className="muted">No clusters are visible for this tenant.</p>
         ) : (
           <table className="cluster-table">

@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test:auth": "npm run build && node scripts/test-oidc-flow.mjs"
+    "test:auth": "npm run build && node scripts/test-oidc-flow.mjs",
+    "test:dashboard": "node --experimental-strip-types scripts/test-dashboard-api.mjs"
   },
   "dependencies": {
     "jose": "^6.3.1",

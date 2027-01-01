@@ -133,6 +133,67 @@ psql_admin() { # $1 = SQL; prints trimmed stdout, fails loudly
   printf '%s' "$out" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
 
+# --- Frontend process preflight (parity with dev.ps1) -------------------------
+stop_managed_frontend() {
+  [ -f .local/frontend.pid ] || return 0
+  local pid cmd
+  pid="$(tr -d '[:space:]' < .local/frontend.pid)"
+  case "$pid" in
+    ''|*[!0-9]*) rm -f .local/frontend.pid; return 0 ;;
+  esac
+  if kill -0 "$pid" 2>/dev/null; then
+    cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
+    case "$cmd" in
+      *npm*run*dev*|*next*dev*)
+        pkill -TERM -P "$pid" 2>/dev/null || true
+        kill -TERM "$pid" 2>/dev/null || true
+        sleep 1
+        kill -KILL "$pid" 2>/dev/null || true
+        ok "Stopped previous managed frontend (PID $pid) so fresh settings are loaded"
+        ;;
+      *) fatal "PID file .local/frontend.pid points to PID $pid ('$cmd'), which does not look like this project's frontend; refusing to kill it. Inspect and remove the stale PID file if needed."
+         rm -f .local/frontend.pid
+         return 1 ;;
+    esac
+  fi
+  rm -f .local/frontend.pid
+  sleep 1
+  return 0
+}
+port_3000_listener_pid() {
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iTCP:3000 -sTCP:LISTEN -t 2>/dev/null | head -1
+    return 0
+  fi
+  if command -v ss >/dev/null 2>&1; then
+    ss -ltnp 2>/dev/null | grep ':3000 ' | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1
+    return 0
+  fi
+  return 0
+}
+check_port_3000() {
+  # The frontend must listen on 3000 exactly (auth redirects are
+  # built for that origin); never silently let Next pick another port
+  # while a stale process keeps serving old settings on 3000.
+  local n=0 pid=""
+  while [ $n -lt 6 ]; do
+    pid="$(port_3000_listener_pid)"
+    [ -z "$pid" ] && return 0
+    n=$((n+1)); sleep 2
+  done
+  fatal "Port 3000 is already in use by PID $pid, which this script did not stop. Stop that process (or run ./scripts/stop.sh if it is a previous dev.sh frontend) and rerun; the frontend is never silently moved to another port."
+  return 1
+}
+verify_frontend_oidc() {
+  local loc
+  loc="$(curl -s -o /dev/null -w '%{redirect_url}' --max-time 10 http://localhost:3000/api/auth/login 2>/dev/null || true)"
+  case "$loc" in
+    *8180/realms/kubeservice-local/protocol/openid-connect/auth*) ok "Frontend OIDC configuration loaded (login redirects to local Keycloak)" ;;
+    *not-configured*) fatal "Frontend is up but login still reports not-configured: the running process did not load app/.env.local. Ensure no other frontend owns port 3000 and rerun." ;;
+    *) warn "Could not confirm frontend OIDC configuration from the login redirect (probe: '$loc'). If sign-in says not-configured, check app/.env.local and .local/logs/frontend.*.log" ;;
+  esac
+}
+
 # --- Migrations (tracked locally; files unchanged) ---------------------------
 if [ "$SKIP_MIGRATIONS" -eq 0 ] && [ "$PG_READY" -eq 1 ]; then
   step "Applying pending database migrations (tracked locally)"
@@ -335,10 +396,10 @@ if [ "$SKIP_FRONTEND" -eq 0 ]; then
   set_env_file app/.env.local OIDC_JWKS_URI "http://localhost:8180/realms/kubeservice-local/protocol/openid-connect/certs"
   set_env_file app/.env.local OIDC_CLIENT_ID "kubeservice-local-app"
   ok "Configured app/.env.local for local Keycloak login (server-only OIDC settings; public client, no secret)"
-  if [ "$FATAL" -eq 0 ]; then
+  if [ "$FATAL" -eq 0 ] && stop_managed_frontend && check_port_3000; then
     (cd app && nohup npm run dev >"$ROOT/.local/logs/frontend.out.log" 2>"$ROOT/.local/logs/frontend.err.log" & echo $! > "$ROOT/.local/frontend.pid")
-    ok "Frontend starting (logs in .local/logs/frontend.*.log)"
-    if wait_http http://localhost:3000 90; then ok "Frontend responded at http://localhost:3000"
+    ok "Frontend starting (PID $(cat .local/frontend.pid 2>/dev/null), logs in .local/logs/frontend.*.log)"
+    if wait_http http://localhost:3000 90; then ok "Frontend responded at http://localhost:3000"; verify_frontend_oidc
     else fatal "Frontend did not respond in 90s. Check .local/logs/frontend.err.log"; fi
   fi
 fi

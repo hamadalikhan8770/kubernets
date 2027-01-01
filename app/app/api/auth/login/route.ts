@@ -1,6 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
-import { getOidcSettings } from "@/lib/oidc-server";
+import { getOidcConfigProblems, getOidcSettings } from "@/lib/oidc-server";
+
+function safeAppBase(): URL {
+  try {
+    return new URL(process.env.APP_BASE_URL?.trim() || "http://localhost:3000");
+  } catch {
+    return new URL("http://localhost:3000");
+  }
+}
 
 const cookieOptions = {
   httpOnly: true,
@@ -13,7 +21,14 @@ const cookieOptions = {
 export async function GET(): Promise<NextResponse> {
   const settings = getOidcSettings();
   if (!settings) {
-    return NextResponse.redirect(new URL("/login?error=not-configured", process.env.APP_BASE_URL || "http://localhost:3000"));
+    // Safe diagnostics: env-var names only, never values.
+    const problems = getOidcConfigProblems();
+    console.error(
+      `OIDC sign-in unavailable; missing/invalid settings: ${problems.join(", ") || "unknown"}`,
+    );
+    const url = new URL("/login?error=not-configured", safeAppBase());
+    if (problems.length > 0) url.searchParams.set("settings", problems.join(","));
+    return NextResponse.redirect(url);
   }
 
   const state = randomBytes(32).toString("base64url");

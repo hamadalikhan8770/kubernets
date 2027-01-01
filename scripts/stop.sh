@@ -16,12 +16,17 @@ for arg in "$@"; do
   esac
 done
 
-stop_pid_file() { # $1 pidfile $2 label
+stop_pid_file() { # $1 pidfile $2 label $3 expected-pattern (ERE matched against ps command)
   [ -f "$1" ] || return 0
   pid="$(tr -d '[:space:]' < "$1")"
   case "$pid" in
     ''|*[!0-9]*) ;;
     *) if kill -0 "$pid" 2>/dev/null; then
+         cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
+         if [ -n "${3:-}" ] && ! printf '%s' "$cmd" | grep -Eq "$3"; then
+           echo "$2 PID $pid ('$cmd') does not look like this stack; refusing to stop it. Remove the stale PID file manually if needed: $1" >&2
+           rm -f "$1"; return 0
+         fi
          # Kill the process group children too where possible (npm/node).
          pkill -TERM -P "$pid" 2>/dev/null || true
          kill -TERM "$pid" 2>/dev/null || true
@@ -35,8 +40,8 @@ stop_pid_file() { # $1 pidfile $2 label
   rm -f "$1"
 }
 
-stop_pid_file .local/frontend.pid "Frontend dev server"
-stop_pid_file .local/api-host.pid "Host API (go run)"
+stop_pid_file .local/frontend.pid "Frontend dev server" 'npm.*run.*dev|next.*dev' 
+stop_pid_file .local/api-host.pid "Host API (go run)" 'services/api/cmd/server|go run' 
 
 if [ "$VOLUMES" -eq 1 ] && [ "$FORCE" -eq 0 ]; then
   printf 'Delete the local PostgreSQL and Keycloak volumes? This DESTROYS local database data and resets the Keycloak realm. Type YES to continue: '

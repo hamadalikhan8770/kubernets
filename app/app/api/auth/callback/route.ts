@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { jwtVerify } from "jose";
-import { getOidcJwks, getOidcSettings } from "@/lib/oidc-server";
+import { getOidcConfigProblems, getOidcJwks, getOidcSettings } from "@/lib/oidc-server";
 
 type TokenResponse = {
   id_token?: string;
@@ -29,7 +29,13 @@ function redirectToError(settings: ReturnType<typeof getOidcSettings>, reason: s
 
 export async function GET(request: Request): Promise<NextResponse> {
   const settings = getOidcSettings();
-  if (!settings) return redirectToError(settings, "not-configured");
+  if (!settings) {
+    const problems = getOidcConfigProblems();
+    console.error(
+      `OIDC callback unavailable; missing/invalid settings: ${problems.join(", ") || "unknown"}`,
+    );
+    return redirectToError(settings, "not-configured");
+  }
 
   const callbackUrl = new URL(request.url);
   const code = callbackUrl.searchParams.get("code") || "";
