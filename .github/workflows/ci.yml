@@ -393,7 +393,7 @@ jobs:
             clean=${clean//$'\r'/}
             echo "::error title=Keycloak ps::$clean"
           done < /tmp/ps.log
-          kc_id=$(docker compose -f docker-compose.yml -f compose.local.yml ps -q keycloak 2>/dev/null || true)
+          kc_id=$(docker compose -f docker-compose.yml -f compose.local.yml ps -a -q keycloak 2>/dev/null || true)
           if [ -n "$kc_id" ]; then
             docker inspect "$kc_id" --format 'State={{json .State}}' 2>/dev/null | head -c 1500 | while IFS= read -r line; do
               clean=${line//%/\%25}
@@ -412,10 +412,15 @@ jobs:
             echo "::error title=Host curl::$clean"
           done
           docker compose -f docker-compose.yml -f compose.local.yml logs --no-color --tail=160 keycloak > /tmp/keycloak.log 2>&1 || true
-          tail -25 /tmp/keycloak.log | while IFS= read -r line; do
+          grep -E 'ERROR|FATAL|Exception|Caused by|started in|Import|Failed' /tmp/keycloak.log | tail -18 | while IFS= read -r line; do
             clean=${line//%/\%25}
             clean=${clean//$'\r'/}
-            echo "::error title=Keycloak container log::$clean"
+            echo "::error title=Keycloak log match::$clean"
+          done
+          tail -10 /tmp/keycloak.log | while IFS= read -r line; do
+            clean=${line//%/\%25}
+            clean=${clean//$'\r'/}
+            echo "::error title=Keycloak log tail::$clean"
           done
       - name: Stop local Keycloak
         if: always()
