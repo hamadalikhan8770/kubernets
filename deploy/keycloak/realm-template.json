@@ -74,9 +74,19 @@
         "post.logout.redirect.uris": "http://localhost:3000/*",
         "access.token.lifespan": "300"
       },
-      "protocolMappers": [
-        {
-          "name": "kubeservice-api-audience",
+            "protocolMappers": [
+                {
+                    "name": "kubeservice-subject",
+                    "protocol": "openid-connect",
+                    "protocolMapper": "oidc-sub-mapper",
+                    "consentRequired": false,
+                    "config": {
+                        "access.token.claim": "true",
+                        "introspection.token.claim": "true"
+                    }
+                },
+                {
+                    "name": "kubeservice-api-audience",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-audience-mapper",
           "consentRequired": false,
