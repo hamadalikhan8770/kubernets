@@ -48,6 +48,12 @@ services:
       KC_HOSTNAME: "http://localhost:8180"
       KC_HTTP_ENABLED: "true"
       KC_HEALTH_ENABLED: "true"
+      # Single-container local fixture: local (non-clustered) caches
+      # only. The production-mode default (distributed Infinispan /
+      # JGroups jdbc-ping) is for multi-node clusters and can stall
+      # during state transfer on a single node; upstream docs note
+      # start-dev implies --cache=local for exactly this reason.
+      KC_CACHE: "local"
     ports:
       # Localhost-only publish: never expose Keycloak to the network.
       - "127.0.0.1:${KEYCLOAK_HOST_PORT:-8180}:8080"
