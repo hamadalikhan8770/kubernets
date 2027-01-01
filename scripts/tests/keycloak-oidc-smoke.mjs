@@ -15,7 +15,9 @@
 // tenanttx tests (signed fixtures + PostgreSQL integration).
 //
 // Environment:
-//   KEYCLOAK_BASE_URL (default http://localhost:8180)
+//   KEYCLOAK_BASE_URL (default http://127.0.0.1:8180; transport only --
+//   the issuer asserted everywhere remains http://localhost:8180,
+//   matching KC_HOSTNAME in compose.local.yml)
 //   KEYCLOAK_DEMO_PROVIDER_ADMIN_PASSWORD     (required)
 //   KEYCLOAK_DEMO_PROVIDER_OPERATOR_PASSWORD  (required)
 //   KEYCLOAK_DEMO_CUSTOMER_VIEWER_PASSWORD    (required)
@@ -23,9 +25,21 @@
 import assert from "node:assert/strict";
 import { createHash, createPublicKey, randomBytes, verify as cryptoVerify, constants } from "node:crypto";
 
-const BASE = (process.env.KEYCLOAK_BASE_URL || "http://localhost:8180").replace(/\/$/, "");
+const BASE = (process.env.KEYCLOAK_BASE_URL || "http://127.0.0.1:8180").replace(/\/$/, "");
 const REALM = "kubeservice-local";
-const ISSUER = `${BASE}/realms/${REALM}`;
+// Issuer as minted by Keycloak (KC_HOSTNAME=http://localhost:8180).
+// Transport may go to 127.0.0.1 (Docker publishes IPv4 loopback only;
+// Node fetch to "localhost" can resolve ::1 and never fall back),
+// but issuer/audience assertions always use this exact string.
+const ISSUER = `http://localhost:8180/realms/${REALM}`;
+
+function transportUrl(url) {
+  const u = new URL(url);
+  const b = new URL(BASE);
+  u.protocol = b.protocol;
+  u.host = b.host;
+  return u;
+}
 const CLIENT_ID = "kubeservice-local-app";
 const REDIRECT_URI = "http://localhost:3000/api/auth/callback";
 const API_AUDIENCE = "kubeservice-api";
@@ -76,12 +90,13 @@ async function fetchDiscovery() {
   let lastError = "";
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(url, { redirect: "manual" });
+      const res = await fetch(transportUrl(url), { redirect: "manual" });
       if (res.ok) return await res.json();
       const body = (await res.text()).replace(/\s+/g, " ").slice(0, 200);
       lastError = `HTTP ${res.status} ${body}`;
     } catch (err) {
-      lastError = String(err?.cause?.message || err);
+      const cause = err?.cause;
+      lastError = [cause?.code, cause?.message, String(err)].filter(Boolean).join(" ");
     }
     await new Promise((r) => setTimeout(r, 3000));
   }
@@ -131,7 +146,7 @@ async function loginForCode({ username, password, usePkce = true }) {
   const nonce = randomBytes(32).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   const challenge = createHash("sha256").update(verifier).digest("base64url");
-  const authUrl = new URL(`${ISSUER}/protocol/openid-connect/auth`);
+  const authUrl = new URL(transportUrl(`${ISSUER}/protocol/openid-connect/auth`));
   authUrl.searchParams.set("response_type", "code");
   authUrl.searchParams.set("client_id", CLIENT_ID);
   authUrl.searchParams.set("redirect_uri", REDIRECT_URI);
@@ -179,7 +194,7 @@ async function loginForCode({ username, password, usePkce = true }) {
     username,
     password,
   });
-  const post = await fetch(actionUrl, {
+  const post = await fetch(transportUrl(actionUrl), {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -203,7 +218,7 @@ async function loginForCode({ username, password, usePkce = true }) {
 }
 
 async function exchangeCode({ code, verifier }) {
-  return fetch(`${ISSUER}/protocol/openid-connect/token`, {
+  return fetch(transportUrl(`${ISSUER}/protocol/openid-connect/token`), {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
     body: new URLSearchParams({
@@ -226,7 +241,7 @@ assert.ok((discovery.code_challenge_methods_supported || []).includes("S256"), "
 assert.ok((discovery.id_token_signing_alg_values_supported || []).includes("RS256"), "RS256 must be advertised");
 ok("OIDC discovery: issuer/endpoints/S256/RS256 correct");
 
-const jwksRes = await fetch(discovery.jwks_uri, { redirect: "manual" });
+const jwksRes = await fetch(transportUrl(discovery.jwks_uri), { redirect: "manual" });
 assert.equal(jwksRes.status, 200, "JWKS endpoint must respond");
 const jwks = await jwksRes.json();
 assert.ok(jwks.keys?.some((k) => k.kty === "RSA" && k.kid), "JWKS must publish an RSA signing key");

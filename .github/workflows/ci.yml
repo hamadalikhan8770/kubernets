@@ -368,7 +368,7 @@ jobs:
         run: docker compose -f docker-compose.yml -f compose.local.yml up -d keycloak
       - name: Run OIDC smoke test against local Keycloak
         env:
-          KEYCLOAK_BASE_URL: http://localhost:8180
+          KEYCLOAK_BASE_URL: http://127.0.0.1:8180
         run: |
           set +e
           node scripts/tests/keycloak-oidc-smoke.mjs > /tmp/keycloak-smoke.log 2>&1
