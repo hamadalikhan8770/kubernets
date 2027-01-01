@@ -509,3 +509,56 @@ jobs:
       - name: Stop local stack
         if: always()
         run: docker compose -f docker-compose.yml -f compose.local.yml down -v
+  phase4-live-kind-e2e:
+    # Phase 4 live verification on an ephemeral runner (Docker is
+    # available there; the dev sandbox has none): disposable Kind
+    # cluster (dedicated kubeconfig under .local/phase4/, global
+    # context untouched) -> least-privilege RBAC -> real collector
+    # (in-cluster Helm pod AND host binary, immediate + scheduled)
+    # -> Go ingestion API -> PostgreSQL persistence, RLS and
+    # idempotency -> real provider_admin dashboard sign-in ->
+    # credential revocation and cleanup. The harness creates and
+    # removes only its own resources: Compose project ksr-phase4,
+    # a uniquely named Kind cluster, one LOCAL TEST ONLY cluster
+    # record under the synthetic demo tenant, and one credential
+    # that is revoked before teardown. No secret is printed.
+    name: Phase 4 live Kind e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PHASE4_REQUIRE_INCLUSTER: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+      - name: Install frontend dependencies
+        run: npm ci --prefix app
+      - name: Run Phase 4 live Kind verification
+        run: |
+          set +e
+          node scripts/tests/phase4-kind-e2e.mjs > /tmp/phase4-e2e.log 2>&1
+          code=$?
+          cat /tmp/phase4-e2e.log
+          grep -E '(FAIL:|ERROR:|AssertionError|did not become ready|exited [0-9]+:|must |Error:)' /tmp/phase4-e2e.log | tail -15 | while IFS= read -r line; do
+            clean=${line//%/\\%25}
+            clean=${clean//$'\r'/}
+            echo "::error title=Phase 4 e2e::$clean"
+          done
+          exit "$code"
+      - name: Show diagnostics on failure
+        if: failure()
+        run: |
+          for f in .local/phase4/logs/host-collector.log .local/phase4/logs/tls-proxy.log; do
+            if [ -f "$f" ]; then
+              echo "===== $f (tail) ====="
+              tail -15 "$f"
+            fi
+          done
+          docker ps -a --format 'table {{.Names}}\t{{.Status}}' | head -15 || true
+          ls .local/phase4/ 2>/dev/null || true

@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 const clusterIDPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const moduleNames = new Set(["health", "drift", "drift-baselines", "upgrade", "security", "remediation"]);
 
-function allowedApiPath(parts: string[]): string | null {
+function allowedApiPath(parts: string[], method: "GET" | "POST" | "DELETE"): string | null {
   if (parts.length === 3 && parts[0] === "api" && parts[1] === "v1" && parts[2] === "me") {
     return "/api/v1/me";
   }
@@ -19,6 +19,19 @@ function allowedApiPath(parts: string[]): string | null {
       parts[2] === "clusters" && clusterIDPattern.test(parts[3]) &&
       parts[4] === "upgrade" && parts[5] === "evaluations") {
     return `/api/v1/clusters/${parts[3]}/upgrade/evaluations`;
+  }
+  // Collector credential lifecycle (provider_admin only at the API):
+  // creation is POST-only and revocation is DELETE-only. Neither is
+  // reachable via GET, and IDs must be UUIDs — no arbitrary proxying.
+  if (method === "POST" && parts.length === 5 && parts[0] === "api" && parts[1] === "v1" &&
+      parts[2] === "clusters" && clusterIDPattern.test(parts[3]) &&
+      parts[4] === "collector-credentials") {
+    return `/api/v1/clusters/${parts[3]}/collector-credentials`;
+  }
+  if (method === "DELETE" && parts.length === 6 && parts[0] === "api" && parts[1] === "v1" &&
+      parts[2] === "clusters" && clusterIDPattern.test(parts[3]) &&
+      parts[4] === "collector-credentials" && clusterIDPattern.test(parts[5])) {
+    return `/api/v1/clusters/${parts[3]}/collector-credentials/${parts[5]}`;
   }
   return null;
 }
@@ -39,14 +52,31 @@ export async function POST(
   const isBaselineCreation = path[path.length - 1] === "drift-baselines";
   const isUpgradeEvaluation =
     path[path.length - 1] === "evaluations" && path[path.length - 2] === "upgrade";
-  if (!isBaselineCreation && !isUpgradeEvaluation) {
+  const isCredentialCreation =
+    path.length === 5 && path[2] === "clusters" && clusterIDPattern.test(path[3]) &&
+    path[4] === "collector-credentials";
+  if (!isBaselineCreation && !isUpgradeEvaluation && !isCredentialCreation) {
     return NextResponse.json({ error: "not_found" }, { status: 404 });
   }
   return proxy(request, path, "POST");
 }
 
-async function proxy(request: Request, parts: string[], method: "GET" | "POST"): Promise<Response> {
-  const apiPath = allowedApiPath(parts);
+export async function DELETE(
+  request: Request,
+  context: { params: Promise<{ path: string[] }> },
+): Promise<Response> {
+  const { path } = await context.params;
+  const isCredentialRevocation =
+    path.length === 6 && path[2] === "clusters" && clusterIDPattern.test(path[3]) &&
+    path[4] === "collector-credentials" && clusterIDPattern.test(path[5]);
+  if (!isCredentialRevocation) {
+    return NextResponse.json({ error: "not_found" }, { status: 404 });
+  }
+  return proxy(request, path, "DELETE");
+}
+
+async function proxy(request: Request, parts: string[], method: "GET" | "POST" | "DELETE"): Promise<Response> {
+  const apiPath = allowedApiPath(parts, method);
   if (!apiPath) return NextResponse.json({ error: "not_found" }, { status: 404 });
 
   const token = (await cookies()).get("ksr_access_token")?.value;
