@@ -670,6 +670,34 @@ async function startStack() {
   assert.ok(Object.values(parity).every(Boolean),
     `compose env parity mismatch (values never printed): ${JSON.stringify(parity)}; repo-root .env present=${envFilePresent}`);
   assert.equal(kcEnv.KC_HOSTNAME, `http://localhost:${KC_HOST_PORT}`, "KC_HOSTNAME override must resolve to the harness port");
+  // Keycloak-side observation (no secret values): did the
+  // entrypoint import the realm, and which users exist?
+  const kcLogs = runAllowFail("docker", composeArgs("logs", "--no-color", "keycloak"), { env: stackEnv });
+  const importLines = kcLogs.stdout.split("\n").filter((l) => l.includes("keycloak-local")).slice(-4);
+  console.log(`INFO: keycloak entrypoint lines: ${JSON.stringify(importLines)}`);
+  try {
+    const adminTokenRes = await fetchJson(`${KC_BASE}/realms/master/protocol/openid-connect/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "password",
+        client_id: "admin-cli",
+        username: process.env.KEYCLOAK_ADMIN_USERNAME || "kubeservice-idp-admin",
+        password: stackEnv.KEYCLOAK_ADMIN_PASSWORD,
+      }),
+    });
+    if (adminTokenRes.status === 200 && adminTokenRes.json?.access_token) {
+      const usersRes = await fetchJson(`${KC_BASE}/admin/realms/kubeservice-local/users`, {
+        headers: { Authorization: `Bearer ${adminTokenRes.json.access_token}` },
+      });
+      const summary = (usersRes.json || []).map((u) => ({ username: u.username, enabled: u.enabled }));
+      console.log(`INFO: keycloak demo-realm users (admin API, HTTP ${usersRes.status}): ${JSON.stringify(summary)}`);
+    } else {
+      console.log(`INFO: keycloak admin token exchange HTTP ${adminTokenRes.status} (diagnostic only)`);
+    }
+  } catch (err) {
+    console.log(`INFO: keycloak admin diagnostic failed: ${String(err?.message || err).slice(0, 200)}`);
+  }
   return `postgres migrations=${files.length} + demo seed; keycloak+api healthy (project ${COMPOSE_PROJECT})`;
 }
 
