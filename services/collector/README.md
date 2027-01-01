@@ -100,6 +100,14 @@ provider-admin identity before issuing a local machine credential.
 ## Verification status
 
 Unit, race, delivery, credential, and PostgreSQL integration tests exercise
-the collector pipeline. A live disposable Kubernetes cluster must still be
-used to verify the installed RBAC and collection against a real API; record
-that as NEEDS VERIFICATION if no suitable local cluster is available.
+the collector pipeline. Live disposable-cluster verification completed in
+PR #56 (CI job `Phase 4 live Kind e2e`, run 53216623152) via
+`scripts/tests/phase4-kind-e2e.mjs`: a fresh Kind cluster with the Helm
+chart's RBAC verified by `kubectl auth can-i` and live HTTP checks, real
+collection by both an in-cluster Helm pod (HTTPS to a throwaway local CA/TLS
+proxy) and a host binary (immediate + scheduled), delivery to the Go
+ingestion API, PostgreSQL persistence/RLS/idempotency checks, dashboard
+visibility as `provider_admin`, and credential revocation with cleanup.
+Scope limits: CI-runner evidence only — running the same harness on a local
+Docker Desktop machine remains the reproduction step (see
+`docs/local-development.md` §12); it is not yet recorded as done anywhere.

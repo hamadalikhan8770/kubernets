@@ -6,8 +6,9 @@ PR #48 was superseded by PR #49 and closed). PR #44 adds per-request
 projected service-account token reload; PRs #45–#47 synchronize and correct
 project records; PR #49 completes Phase 5 configuration drift; PRs #50–#51
 synchronize the Phase 5 records; PR #52 completes Phase 6 upgrade readiness.
-Phase 4 is not production-deployed; live disposable-cluster verification
-remains NOT VERIFIED.
+Phase 4 is not production-deployed; live disposable-cluster verification is
+COMPLETE via PR #56 (`Phase 4 live Kind e2e` CI job, run 53216623152; CI
+runner evidence only — see the Phase 4 section below).
 
 ## Status summary
 
@@ -143,7 +144,8 @@ branch-protection settings were changed.
 ### Phase 4 — Read-only collector and Module 1: cluster health
 
 - **Status:** IMPLEMENTED AND MERGED (PR #43); CI and local validation passed;
-  NOT COMPLETE pending live disposable-cluster verification.
+  live disposable-cluster verification COMPLETE via PR #56 (CI job
+  `Phase 4 live Kind e2e`, run 53216623152). Not production-deployed.
 - **Objective:** collect operational health safely and render current,
   tenant-scoped cluster health.
 - **Completed evidence:** merged code provides a read-only Kubernetes client
@@ -163,22 +165,32 @@ branch-protection settings were changed.
 - **Files:** migration `000010`, `services/api/internal/collector/`,
   collector contract/delivery/runner packages, health API/UI, collector Helm
   chart, Compose configuration, CI, and associated documentation/tests.
-- **Missing:** an authorized live disposable-cluster run from collection
-  through the dashboard. No live deployment was authorized or made.
+- **Missing:** nothing for the documented local/CI scope. The live
+  disposable-cluster run from collection through the dashboard completed in
+  PR #56 on an ephemeral CI runner (fresh Kind cluster, dedicated kubeconfig,
+  Helm RBAC `can-i` matrix, in-cluster pod + host collector deliveries,
+  PostgreSQL/RLS/idempotency checks, real provider_admin dashboard sign-in,
+  credential revocation and cleanup). It was never deployed to the historical
+  `kind-aegis-test` context or any existing cluster. A Windows Docker Desktop
+  run of the same harness remains owner-side local reproduction (see
+  `docs/local-development.md` §12), not completed evidence.
 - **Required tests:** completed locally and in PR #43 CI: PostgreSQL 16
   apply/rollback/reapply and tenant isolation; Go vet, unit, race, and
   PostgreSQL integration suites;
   govulncheck; frontend typecheck/build/auth flow; Docker builds; Helm
-  lint/render; Compose validation; PowerShell and structure checks. Still
-  required: authorized live-cluster verification.
-- **Dependencies:** authorization to use the current kind test context (or a
-  separately approved disposable cluster). The human OIDC provider decision
+  lint/render; Compose validation; PowerShell and structure checks. The
+  authorized live-cluster verification subsequently completed in PR #56 CI
+  (run 53216623152): real Kind cluster, real collector (in-cluster pod and
+  host binary), real Go API and PostgreSQL, real frontend sign-in.
+- **Dependencies:** a safely isolated disposable cluster (satisfied in CI
+  with a fresh Kind cluster and dedicated kubeconfig; the historical
+  `kind-aegis-test` context was not used). The human OIDC provider decision
   remains pending and is not made by this phase.
 - **Acceptance:** local collector/API/PostgreSQL/dashboard integration is
-  verified; the real-cluster criterion is NOT VERIFIED. Do not mark Phase 4
-  complete. Per the updated execution rules, deterministic automated snapshots
-  may be used for independent Phase 5–8 development while live-cluster
-  verification remains pending; this does not constitute Phase 4 acceptance.
+  verified and the real-cluster criterion is VERIFIED in CI (PR #56, run
+  53216623152), subject to the recorded scope limits (CI-runner evidence; no
+  Windows Docker Desktop run yet; not production-deployed). Phase 4 is
+  complete within that documented scope.
 
 ### Phase 5 — Module 2: configuration drift
 
@@ -186,8 +198,8 @@ branch-protection settings were changed.
   `086eb8fdae6f17246fd19d883baaee58f1c499d5` (final head
   `dae5c3e7bbda9ed644e404ef8cf80e3082f7f0c2`; successor to draft PR #48,
   whose commits are preserved in its history; PR #48 closed as
-  superseded). Phase 4 live-cluster verification remains NOT VERIFIED
-  (separate blocker).
+  superseded). Phase 4 live-cluster verification was completed later in
+  PR #56 (CI run 53216623152).
 - **Objective:** compare a defined desired baseline to live supported
   resources and track actionable drift.
 - **Implemented:** immutable tenant-owned baseline revisions for
@@ -232,8 +244,8 @@ branch-protection settings were changed.
   fake API servers only.
 - **Missing for full acceptance:** nothing. Independent review is clean,
   CI passed on the exact merged head (run 53172730865), and PR #49 is
-  merged. The separate Phase 4 live-cluster verification blocker is
-  preserved unchanged (NOT VERIFIED).
+  merged. (The separate Phase 4 live-cluster verification blocker recorded
+  at the time was cleared later in PR #56, CI run 53216623152.)
 - **Required tests:** deterministic fixtures, drift lifecycle, tenant
   isolation, supported-kind and sensitive-field exclusions — all present
   (engine unit tests per field, collector capture/exclusion tests,
@@ -252,7 +264,8 @@ branch-protection settings were changed.
   run `53179216804`; post-merge `main` run `53179427973` also passed
   all nine. Execution specification:
   `docs/roadmap/PHASE_6_UPGRADE_READINESS_EXECUTION.md`. Phase 4
-  live-cluster verification remains NOT VERIFIED (separate blocker).
+  live-cluster verification was completed later in PR #56 (CI run
+  53216623152).
 - **Objective:** assess candidate Kubernetes upgrades against supported
   versions, deprecations, prerequisites, and provider constraints.
 - **Implemented:** collector snapshots carry the API server version
@@ -290,8 +303,8 @@ branch-protection settings were changed.
   Kubernetes cluster was used at any point.
 - **Missing for Phase 6 acceptance:** nothing within the documented
   surface. Independent review, exact-head CI, and merge are complete.
-  The separate Phase 4 live-cluster verification blocker is preserved
-  unchanged (NOT VERIFIED).
+  (The separate Phase 4 live-cluster verification blocker recorded at the
+  time was cleared later in PR #56, CI run 53216623152.)
 - **Required tests:** version matrix, blocker/ready cases, stale
   data and tenant isolation — all present (engine matrix tests,
   stale-catalog/stale-flag handling, PostgreSQL tenant/RBAC tests).
@@ -390,17 +403,38 @@ The Phase 4 implementation published in PR #43 passed:
   Compose base and collector-profile configuration; repository structure and
   Windows PowerShell validation; `git diff --check`.
 
-Not verified: a live collector run against Kubernetes. At that audit, the
-active context was `kind-aegis-test`, but a deployment was not authorized;
-this remains a Phase 4 acceptance blocker. GitHub Actions have since
-completed successfully for PRs #43–#46; see the evidence above.
+Not verified at that audit: a live collector run against Kubernetes. At that
+audit, the active context was `kind-aegis-test`, but a deployment was not
+authorized; this remained a Phase 4 acceptance blocker until PR #56. GitHub
+Actions have since completed successfully for PRs #43–#46; see the evidence
+above.
+
+### Live disposable-cluster verification (PR #56, CI run 53216623152)
+
+The `Phase 4 live Kind e2e` CI job ran `scripts/tests/phase4-kind-e2e.mjs` on
+an ephemeral GitHub Ubuntu runner and passed end-to-end in under three
+minutes: fresh disposable Kind cluster (dedicated kubeconfig, global context
+untouched, `kind-aegis-test` never used); existing Helm RBAC verified by
+`kubectl auth can-i` (allowed get/list nodes/namespaces/pods/events/
+deployments + `GET /version`; denied Secrets/ConfigMaps/writes/exec/delete;
+no wildcards) and live HTTP checks with the ServiceAccount token; real
+collector deliveries from an in-cluster Helm pod (HTTPS via throwaway local
+CA and TLS proxy container) and a host binary (immediate + scheduled);
+PostgreSQL snapshot identity/status/idempotency (duplicate 204, conflicting
+reuse 409), bogus/malformed/revoked credential rejection (401), and forced
+RLS as restricted `kubeservice_app`; real `provider_admin` frontend sign-in
+with dashboard/BFF data from the live snapshots; credential created via the
+BFF (provider_operator rejected 403), revoked afterwards, and only
+run-created resources removed. Scope limits: CI-runner evidence only; no
+Windows Docker Desktop run of the harness yet (owner reproduction path in
+`docs/local-development.md` §12); Phase 4 is not production-deployed.
 
 ## Execution order and work not to skip
 
 Complete and publish a phase only after its acceptance tests pass. Do not mark
 the current database/API/UI/collector surfaces as complete product modules.
-Phase 4's local acceptance checks pass, but its live-cluster criterion remains
-NOT VERIFIED. Do not mark Phase 4 complete. Continue independent Phase 7–8
-work using deterministic snapshots as authorized by the updated execution
-rules; do not claim live-cluster verification. Keep `main` protected and use
-independent PRs where a phase is independently verifiable.
+Phase 4's local acceptance checks pass and its live-cluster criterion is
+verified in CI (PR #56, run 53216623152) within the scope limits above; do not
+extend that claim to production deployment or to a local Windows run that has
+not happened. Continue independent Phase 7–8 work as authorized. Keep `main`
+protected and use independent PRs where a phase is independently verifiable.

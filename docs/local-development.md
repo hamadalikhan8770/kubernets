@@ -492,8 +492,11 @@ configured CA file; the collector does not disable TLS verification.
   acceptance for production (ADR-0001 still pending). The local emulator
   drops custom claims and its tokens must fail closed.
 - Collector persistence and the health snapshot path are implemented and
-  covered by PostgreSQL integration tests. A live disposable Kubernetes
-  cluster is still needed to verify installed RBAC and real collection.
+  covered by PostgreSQL integration tests. Live disposable-cluster
+  verification completed in CI (PR #56, run 53216623152) via
+  `scripts/tests/phase4-kind-e2e.mjs`; running the same harness against
+  Docker Desktop on this PC is the remaining local reproduction step (§12) —
+  it has not been run locally yet and is not claimed as done.
   Module APIs/tables do not implement drift/upgrade/security detection,
   reports, or remediation workflows.
 - No production deployment or production configuration.
@@ -507,6 +510,8 @@ configured CA file; the collector does not disable TLS verification.
 | `deploy/keycloak/realm-template.json` + `entrypoint.sh` + `healthcheck.sh` | Local Keycloak realm/client/users template (demo passwords substituted from `.env` at first boot; none committed) + container healthcheck |
 | `db/seeds/local_demo_tenant.sql` | Repeatable synthetic demo-tenant seed applied by the dev scripts (no clusters) |
 | `scripts/tests/keycloak-oidc-smoke.mjs` | CI: protocol-level Keycloak login/token verification smoke test |
+| `scripts/tests/phase4-kind-e2e.mjs` | Phase 4 live verification harness: disposable Kind cluster → RBAC → collector → API → PostgreSQL → dashboard → revocation/cleanup (CI job `Phase 4 live Kind e2e`; also runnable locally, §12) |
+| `scripts/tests/phase4-tls-proxy.py` | Throwaway TLS-terminating proxy container used only by the Phase 4 harness for the in-cluster pod → API hop |
 | `scripts/tests/test-keycloak-entrypoint.sh` | CI: entrypoint realm-rendering tests (no Docker) |
 | `scripts/dev.ps1` / `stop.ps1` | Windows one-command start/stop (primary path) |
 | `scripts/dev.sh` / `stop.sh` | Linux/macOS equivalents |
@@ -555,6 +560,17 @@ running the stack on your PC:
   the real API: `GET /api/v1/me` and `GET /api/v1/clusters` must return
   200 with the seeded tenant identity, plus missing/invalid/tampered
   token 401s and a `customer_viewer` admin-operation 403.
+- **Phase 4 live Kind e2e** ("Phase 4 live Kind e2e" job, PR #56) runs
+  `scripts/tests/phase4-kind-e2e.mjs` on the ephemeral runner: disposable
+  Kind cluster (dedicated kubeconfig under `.local/phase4/`), Helm RBAC
+  `can-i` matrix + live `/version`/403 checks with the collector
+  ServiceAccount token, real collector deliveries (in-cluster Helm pod via
+  HTTPS to a throwaway TLS proxy container, plus host binary immediate +
+  scheduled), PostgreSQL snapshot/RLS/idempotency/credential-negative
+  checks, real `provider_admin` frontend sign-in with BFF dashboard data,
+  credential revocation, and cleanup of only run-created resources. This
+  proves the pipeline on a CI runner; it does **not** prove the same run
+  under Docker Desktop on your PC (§12 is that local reproduction path).
 
 CI cannot validate: Docker Desktop/WSL 2 behaviour, first-run image builds
 (including the emulator RPM download), Windows PowerShell 5.1 execution on
@@ -563,3 +579,49 @@ against real Keycloak; the browser callback/BFF path is covered by the
 mock-IdP frontend flow test). The first
 `.\scripts\dev.ps1` run on your PC is the live test for those — it prints
 `[OK]`/`[WARN]`/`[FAIL]` per step so problems are visible immediately.
+
+## 12. Phase 4 live verification runbook (disposable Kind cluster)
+
+CI proved the full collector pipeline on an ephemeral runner (PR #56).
+Reproducing it on this PC uses the identical harness and never touches your
+existing stacks, contexts, or volumes:
+
+```powershell
+node scripts/tests/phase4-kind-e2e.mjs
+```
+
+Prerequisites: Docker Desktop running, Go ≥ 1.26, Node ≥ 20, Git Bash or
+PowerShell with `openssl` on PATH (kind/kubectl/helm are downloaded into
+`.local/phase4/bin/` when missing). The harness:
+
+- creates a **new** Kind cluster (`ksr-phase4-verification`, suffixed if that
+  name already exists — an existing cluster is never reused or deleted) with
+  its kubeconfig at `.local/phase4/kubeconfig`; every `kubectl` call passes
+  `--kubeconfig` explicitly, so your global context cannot change. The
+  historical `kind-aegis-test` context is never used;
+- starts PostgreSQL/Keycloak/API as its **own Compose project**
+  (`ksr-phase4`, ports 55432/18180/18080, own volumes) — your normal dev
+  stack on the default ports is untouched and may even keep running (only
+  port 3000 for the dashboard must be free);
+- inserts one `LOCAL TEST ONLY phase4 kind verification` cluster record
+  under the synthetic demo tenant, creates one collector credential through
+  the real frontend as `provider_admin` (raw secret only in
+  `.local/collector/kubeservice-credential`, never printed), installs the
+  Helm chart unchanged, verifies RBAC with `kubectl auth can-i`, collects
+  with both the in-cluster pod and a host collector binary, and verifies
+  PostgreSQL persistence/RLS/idempotency plus the dashboard data;
+- revokes the credential, confirms rejected delivery, then deletes only
+  what it created (Kind cluster, its Compose project/volumes, the test
+  cluster record, throwaway proxy container/image, token/CA/key files and
+  the raw credential file). Evidence logs stay under `.local/phase4/logs/`.
+
+Topology notes: collector → Kubernetes API is HTTPS with the cluster CA
+(never `InsecureSkipVerify`). The Go API serves plain HTTP locally, so the
+**host** collector uses the delivery client's documented loopback-only HTTP
+exception (`KUBESERVICE_ALLOW_INSECURE_HTTP=true`, 127.0.0.1 only). The
+**in-cluster pod** instead uses HTTPS to a throwaway TLS proxy container
+sharing the Kind and Compose networks, with a throwaway CA delivered via a
+Kubernetes Secret. Set `PHASE4_REQUIRE_INCLUSTER=1` locally if you want a
+missing `openssl`/pod-delivery failure to fail the run (CI does). A green
+run ends with `RESULT: PASS`; anything else is a truthful failure with a
+per-section `SUMMARY` — record local completion only after seeing that PASS.

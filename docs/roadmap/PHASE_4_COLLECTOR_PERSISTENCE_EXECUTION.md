@@ -1,6 +1,6 @@
 # Phase 4 — Collector Persistence and Scheduling: Execution Specification
 
-Status: IMPLEMENTATION MERGED (PR #43; token rotation fix PR #44); SOFTWARE VALIDATION PASSED; LIVE DISPOSABLE-CLUSTER VERIFICATION NOT VERIFIED
+Status: IMPLEMENTATION MERGED (PR #43; token rotation fix PR #44); SOFTWARE VALIDATION PASSED; LIVE DISPOSABLE-CLUSTER VERIFICATION COMPLETE (PR #56, CI job `Phase 4 live Kind e2e`, run 53216623152 — ephemeral CI runner only; not production-deployed)
 Baseline: original repository main at `defa9b625c605ef53290f7129883abac5a3b98fc` (PR #42 merged)
 Implementation delivery: historical branch `phase-4/collector-persistence`, PR #43
 Scope: deliver one secure, end-to-end vertical slice from a read-only Kubernetes collector to tenant-scoped PostgreSQL health snapshots and the existing dashboard.
@@ -8,13 +8,28 @@ Scope: deliver one secure, end-to-end vertical slice from a read-only Kubernetes
 An earlier audit found the local Kubernetes context set to `kind-aegis-test`,
 but no workload was deployed because authorization was not confirmed. That
 historical context is not evidence of the current kubeconfig state. Do not
-deploy to it. Phase 4 remains incomplete until a safely isolated, explicitly
-authorized disposable-cluster run verifies collection through the dashboard.
+deploy to it. It was never used for this verification either.
+
+Live verification completed in PR #56 via the `Phase 4 live Kind e2e` CI job
+(run 53216623152) running `scripts/tests/phase4-kind-e2e.mjs` on an ephemeral
+GitHub Ubuntu runner: a fresh disposable Kind cluster (dedicated kubeconfig
+under `.local/phase4/`, global context untouched) with the existing Helm
+chart's least-privilege RBAC verified by `kubectl auth can-i` plus live
+`/version`/403 HTTP checks; the real collector delivered snapshots both from
+an in-cluster Helm pod (HTTPS with a throwaway local CA via a local TLS
+proxy container) and from a host binary (immediate + scheduled runs) to the
+Go ingestion API; PostgreSQL persistence, server-derived status, 204/409
+idempotency, credential negatives, and forced-RLS checks as the restricted
+`kubeservice_app` role passed; the provider_admin dashboard showed the real
+cluster/version/fresh snapshot through the frontend BFF; the test credential
+was revoked (rejected afterwards) and all run-created resources were removed.
+Scope limit: this evidence is from a CI runner. The same harness has not yet
+been run on a Windows Docker Desktop machine; that remains a local
+reproduction step (see `docs/local-development.md` §12), not completed
+evidence. Phase 4 is not production-deployed.
 
 This document records the Phase 4 engineering contract and implementation
-scope. The collector software is merged and locally/CI tested; the live
-cluster criterion remains NOT VERIFIED. See the master roadmap for current
-phase progression and evidence.
+scope. See the master roadmap for current phase progression and evidence.
 
 ## Product outcome
 
@@ -125,7 +140,7 @@ Phase 4 is COMPLETE only when all of these are true:
 - Security tests prove there are no Secret reads, Kubernetes writes, token leaks, or cross-tenant writes/reads.
 - PostgreSQL 16 integration, unit/race, Go vet/vulnerability, Docker, Helm, frontend, structure and secret checks pass.
 - Local setup and operational troubleshooting are documented and the master roadmap reflects evidence.
-- Real disposable-cluster verification is performed where a local Kubernetes cluster is available; otherwise mark it NEEDS VERIFICATION, not COMPLETE.
+- Real disposable-cluster verification is performed where a local Kubernetes cluster is available; otherwise mark it NEEDS VERIFICATION, not COMPLETE. **Satisfied in CI (PR #56, run 53216623152)** with the scope limits recorded at the top of this document; a Windows Docker Desktop run of the same harness remains outstanding local reproduction, not evidence.
 
 ## Required agent final report
 

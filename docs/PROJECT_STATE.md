@@ -28,8 +28,10 @@ superseded draft implementation; its commits are preserved in PR #49's
 history.
 
 Phase 4's read-only collector implementation and token-rotation fix are
-merged in PRs #43–#44, but live disposable-cluster verification remains
-**NOT VERIFIED** and Phase 4 is not production-complete. ADR-0001 remains
+merged in PRs #43–#44, and live disposable-cluster verification is **COMPLETE**
+via PR #56 (CI job `Phase 4 live Kind e2e`, run 53216623152 — ephemeral CI
+runner evidence; no Windows Docker Desktop run yet). Phase 4 is not
+production-complete or production-deployed. ADR-0001 remains
 Proposed: the production identity-provider choice, account provisioning, and
 real-provider login are still awaiting owner approval. (A loopback-only
 local Keycloak now provides development-machine sign-in against a
@@ -68,9 +70,10 @@ tenant-scoped baselines, snapshot comparison with
 missing/unexpected/per-field findings and evidence, deterministic
 resolve/reopen lifecycle, and dashboard visibility are covered by
 deterministic Go unit tests, fake-API collector tests, and PostgreSQL 16
-integration tests; no Kubernetes cluster was used. Phase 4 live-cluster
-verification remains NOT VERIFIED, and the production identity-provider
-decision remains pending; Phase 6 upgrade readiness is COMPLETE via PR #52;
+integration tests; no Kubernetes cluster was used for those phases. Phase 4
+live-cluster verification is COMPLETE via PR #56 (CI run 53216623152), and the
+production identity-provider decision remains pending; Phase 6 upgrade
+readiness is COMPLETE via PR #52;
 Phase 7 security and reliability checks are NOT STARTED.
 
 **Repository and engineering foundation: COMPLETE** (KUB-5 scaffold → KUB-6 CI/protection → KUB-7 Docker/Helm → KUB-8 tenant schema → KUB-37/KUB-38/KUB-39 security corrections).
@@ -176,7 +179,12 @@ Current upstream capabilities (PRs #42–#52 merged):
   collector RBAC, and health freshness in the dashboard. PR #44 also ensures
   projected service-account token rotation is handled without restarting the
   collector. Local and GitHub CI validation passed. Live disposable-cluster
-  verification remains NOT VERIFIED, so Phase 4 is not complete.
+  verification completed in PR #56 (CI run 53216623152): disposable Kind
+  cluster → Helm RBAC can-i matrix → in-cluster pod + host collector →
+  ingestion API → PostgreSQL/RLS → provider_admin dashboard → revocation and
+  cleanup. Scope: CI-runner evidence only (no Windows Docker Desktop run
+  yet); Phase 4 is complete within that documented scope and is not
+  production-deployed.
 
 Current Phase 5 implementation (merged in PR #49, successor to draft PR #48):
 - Baseline revisions are append-only and scoped to provider/customer/cluster;
@@ -215,8 +223,9 @@ Phase 6 implementation (COMPLETE; merged in PR #52; see
   compatibility, kube-proxy/control-plane component versions,
   admission webhooks, etcd, kubectl, and provider constraints are
   not collected and are published as unverified prerequisites on
-  every assessment. Phase 4 live-cluster verification remains
-  NOT VERIFIED; no cluster was used. Phase 6 acceptance is COMPLETE:
+  every assessment. (Phase 4 live-cluster verification was completed later
+  in PR #56, CI run 53216623152; no cluster was used for PR #52 itself.)
+  Phase 6 acceptance is COMPLETE:
   PR #52 merged as `1addd21707fd7f35bdb4ca77f15ccd7a409c2b3f`; final PR head
   `1da5bd16447a26223c2bd8b04677a47e3ba6780f` passed nine jobs in run
   `53179216804`, and post-merge `main` run `53179427973` passed nine jobs.
@@ -225,7 +234,9 @@ Phase 6 implementation (COMPLETE; merged in PR #52; see
 Not built / still blocked:
 - Production identity provider configuration, user/role provisioning,
   account lifecycle, and end-to-end sign-in (ADR-0001 decision pending).
-- Real disposable-cluster verification for Phase 4 (authorization pending).
+- Local Windows Docker Desktop reproduction of the Phase 4 live harness
+  (`node scripts/tests/phase4-kind-e2e.mjs`); CI-runner verification is
+  complete (PR #56), the owner-machine run is still outstanding.
 - Configuration drift beyond the documented Deployment surface (other
   resource kinds, volumes, env values, remediation linkage);
   security/reliability detection; Module 5 report generation
