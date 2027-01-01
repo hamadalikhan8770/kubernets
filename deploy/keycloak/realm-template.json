@@ -54,9 +54,8 @@
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
-      "authorizationServicesEnabled": false,
-      "oauth2DeviceAuthorizationGrantEnabled": false,
-      "redirectUris": [
+            "authorizationServicesEnabled": false,
+            "redirectUris": [
         "http://localhost:3000/api/auth/callback"
       ],
       "webOrigins": [
