@@ -79,7 +79,9 @@ Completed:
   GUC tripwire + read-only transactions (PR #26), KUB-46 both
   PostgreSQL CI jobs as required checks on protected `main`
   (PR #28 audit + owner action, independently GitHub-verified
-  2026-12-31).
+  2026-12-31). Docker Compose configuration is CI-validated with
+  dummy-only env (`docker compose config` + restricted
+  `kubeservice_app` DSN assertions, no services started; PR #36).
 
 Not built yet:
 - Frontend application (Next.js/TS dashboard) — `app/` is scaffold only.
