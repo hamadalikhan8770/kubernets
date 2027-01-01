@@ -939,7 +939,7 @@ async function verifyRbac() {
   const token = fs.readFileSync(SA_TOKEN_FILE, "utf8").trim();
   assert.ok(token.length > 20, "SA token must be issued to file");
 
-  const roleJson = JSON.parse(kubectl("get", "clusterrole", HELM_RELEASE, "-o", "json"));
+  const roleJson = JSON.parse(kubectl("get", "clusterrole", `${HELM_RELEASE}-collector`, "-o", "json"));
   const verbs = new Set();
   const resources = new Set();
   const groups = new Set();
