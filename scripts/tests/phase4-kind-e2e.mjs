@@ -456,6 +456,7 @@ async function loginForAccessToken({ username, password }) {
   cookieJarCapture(loginRes, jar);
   if (![302, 303].includes(loginRes.status)) {
     const snippet = loginRes.status === 200 ? keycloakErrorSnippet(await loginRes.clone().text()) : "";
+    console.log(`INFO: login failure diagnostics: page-cookie-names=${JSON.stringify([...jar.keys()])} action=${(() => { try { const u = new URL(action); return `${u.origin}${u.pathname}?keys=${[...u.searchParams.keys()].join(",")}`; } catch { return "unparseable"; } })()}`);
     assert.fail(`login POST must redirect (HTTP ${loginRes.status}${snippet ? `; Keycloak error: ${snippet}` : ""})`);
   }
   const location = new URL(loginRes.headers.get("location"));
@@ -706,6 +707,25 @@ async function startStack() {
       });
       const summary = (usersRes.json || []).map((u) => ({ username: u.username, enabled: u.enabled }));
       console.log(`INFO: keycloak demo-realm users (admin API, HTTP ${usersRes.status}): ${JSON.stringify(summary)}`);
+      // Decisive experiment (booleans only): protocol login with
+      // the env password, then admin reset-password to the same
+      // env value and retry. Distinguishes DB-password divergence
+      // from a login-request defect.
+      const adminUser = (usersRes.json || []).find((u) => u.username === DEMO_USERS.provider_admin.username);
+      let loginBefore = false;
+      try { await loginForAccessToken(DEMO_USERS.provider_admin); loginBefore = true; } catch { loginBefore = false; }
+      let resetStatus = 0;
+      if (adminUser) {
+        const resetRes = await fetchJson(`${KC_BASE}/admin/realms/kubeservice-local/users/${adminUser.id}/reset-password`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${adminTokenRes.json.access_token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ type: "password", value: stackEnv.KEYCLOAK_DEMO_PROVIDER_ADMIN_PASSWORD, temporary: false }),
+        });
+        resetStatus = resetRes.status;
+      }
+      let loginAfter = false;
+      try { await loginForAccessToken(DEMO_USERS.provider_admin); loginAfter = true; } catch { loginAfter = false; }
+      console.log(`INFO: login experiment: before-reset=${loginBefore} admin-reset-password HTTP=${resetStatus} after-reset=${loginAfter}`);
     } else {
       console.log(`INFO: keycloak admin token exchange HTTP ${adminTokenRes.status} (diagnostic only)`);
     }
