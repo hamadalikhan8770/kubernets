@@ -89,37 +89,29 @@ func TestNormalizeBaselineRejectsInvalidOrDuplicateResources(t *testing.T) {
 			{Namespace: "prod", Name: "api"},
 			{Namespace: "prod", Name: "api"},
 		}}},
-		{name: "duplicate container", baseline: Baseline{Deployments: []DeploymentBaseline{{
-			Namespace: "prod", Name: "api",
-			Containers: []ContainerBaseline{{Name: "main", Image: "img:1"}, {Name: "main", Image: "img:2"}},
+		{name: "duplicate container", baseline: Baseline{Deployments: []DeploymentBaseline{
+			{Namespace: "prod", Name: "api", Containers: []ContainerBaseline{{Name: "main", Image: "img:1"}, {Name: "main", Image: "img:2"}}},
 		}}},
-		{name: "invalid container name", baseline: Baseline{Deployments: []DeploymentBaseline{{
-			Namespace: "prod", Name: "api",
-			Containers: []ContainerBaseline{{Name: "Main", Image: "img:1"}},
+		{name: "invalid container name", baseline: Baseline{Deployments: []DeploymentBaseline{
+			{Namespace: "prod", Name: "api", Containers: []ContainerBaseline{{Name: "Main", Image: "img:1"}}},
 		}}},
-		{name: "empty container image", baseline: Baseline{Deployments: []DeploymentBaseline{{
-			Namespace: "prod", Name: "api",
-			Containers: []ContainerBaseline{{Name: "main"}},
+		{name: "empty container image", baseline: Baseline{Deployments: []DeploymentBaseline{
+			{Namespace: "prod", Name: "api", Containers: []ContainerBaseline{{Name: "main"}}},
 		}}},
-		{name: "image with whitespace", baseline: Baseline{Deployments: []DeploymentBaseline{{
-			Namespace: "prod", Name: "api",
-			Containers: []ContainerBaseline{{Name: "main", Image: "img: 1"}},
+		{name: "image with whitespace", baseline: Baseline{Deployments: []DeploymentBaseline{
+			{Namespace: "prod", Name: "api", Containers: []ContainerBaseline{{Name: "main", Image: "img: 1"}}},
 		}}},
-		{name: "invalid env name", baseline: Baseline{Deployments: []DeploymentBaseline{{
-			Namespace: "prod", Name: "api",
-			Containers: []ContainerBaseline{{Name: "main", Image: "img:1", EnvNames: []string{"BAD-NAME"}}},
+		{name: "invalid env name", baseline: Baseline{Deployments: []DeploymentBaseline{
+			{Namespace: "prod", Name: "api", Containers: []ContainerBaseline{{Name: "main", Image: "img:1", EnvNames: []string{"BAD-NAME"}}}},
 		}}},
-		{name: "duplicate env name", baseline: Baseline{Deployments: []DeploymentBaseline{{
-			Namespace: "prod", Name: "api",
-			Containers: []ContainerBaseline{{Name: "main", Image: "img:1", EnvNames: []string{"MODE", "MODE"}}},
+		{name: "duplicate env name", baseline: Baseline{Deployments: []DeploymentBaseline{
+			{Namespace: "prod", Name: "api", Containers: []ContainerBaseline{{Name: "main", Image: "img:1", EnvNames: []string{"MODE", "MODE"}}}},
 		}}},
-		{name: "invalid label key", baseline: Baseline{Deployments: []DeploymentBaseline{{
-			Namespace: "prod", Name: "api",
-			Labels: map[string]string{"-bad": "x"},
+		{name: "invalid label key", baseline: Baseline{Deployments: []DeploymentBaseline{
+			{Namespace: "prod", Name: "api", Labels: map[string]string{"-bad": "x"}},
 		}}},
-		{name: "invalid label value", baseline: Baseline{Deployments: []DeploymentBaseline{{
-			Namespace: "prod", Name: "api",
-			Labels: map[string]string{"app": strings.Repeat("v", 64)},
+		{name: "invalid label value", baseline: Baseline{Deployments: []DeploymentBaseline{
+			{Namespace: "prod", Name: "api", Labels: map[string]string{"app": strings.Repeat("v", 64)}},
 		}}},
 	}
 	for _, test := range tests {
