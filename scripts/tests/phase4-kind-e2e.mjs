@@ -958,8 +958,14 @@ async function verifyRbac() {
   const asArgs = [`--as=system:serviceaccount:${COLLECTOR_NAMESPACE}:${SA_NAME}`,
     "--as-group=system:serviceaccounts", `--as-group=system:serviceaccounts:${COLLECTOR_NAMESPACE}`];
   const canI = (verb, resource, extra = []) => {
-    const out = kubectl("auth", "can-i", verb, resource, "-n", "default", ...asArgs, ...extra);
-    return out.trim().split("\n").pop().trim();
+    // kubectl auth can-i exits non-zero on a "no" answer, so use
+    // the allow-fail runner and judge by stdout only.
+    const r = kubectlAllowFail("auth", "can-i", verb, resource, "-n", "default", ...asArgs, ...extra);
+    const answer = r.stdout.trim().split("\n").pop().trim();
+    if (answer !== "yes" && answer !== "no") {
+      throw new Error(`can-i ${verb} ${resource} inconclusive (exit ${r.status}): ${r.stderr.slice(0, 200)}`);
+    }
+    return answer;
   };
   const allowed = [
     ["get", "nodes"], ["list", "nodes"],
@@ -969,7 +975,8 @@ async function verifyRbac() {
     ["get", "deployments.apps"], ["list", "deployments.apps"],
   ];
   for (const [verb, r] of allowed) {
-    assert.equal(canI(verb, r), "yes", `collector SA must be allowed: ${verb} ${r}`);
+    const answer = canI(verb, r);
+    assert.equal(answer, "yes", `collector SA must be allowed: ${verb} ${r} (got ${answer})`);
   }
   const denied = [
     ["get", "secrets"], ["list", "secrets"],
@@ -979,7 +986,8 @@ async function verifyRbac() {
     ["delete", "nodes"], ["create", "pods/exec"],
   ];
   for (const [verb, r] of denied) {
-    assert.equal(canI(verb, r), "no", `collector SA must be denied: ${verb} ${r}`);
+    const answer = canI(verb, r);
+    assert.equal(answer, "no", `collector SA must be denied: ${verb} ${r} (got ${answer})`);
   }
   const versionRes = await httpsRequestWithCA(`${state.serverUrl}/version`, token);
   assert.equal(versionRes.status, 200, `GET /version with SA token must succeed (HTTP ${versionRes.status})`);
