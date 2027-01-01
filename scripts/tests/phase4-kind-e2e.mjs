@@ -654,6 +654,19 @@ async function startStack() {
     const r = await fetchJson(`${API_BASE}/healthz`);
     return r.status === 200 && r.json?.status === "ok";
   }, 300_000, 3000, "Go API /healthz");
+  // Parity diagnostic (booleans/lengths only, never values): the
+  // demo passwords Keycloak imported must be the ones this process
+  // holds. `docker compose config` shows the resolved environment
+  // Compose actually used, without printing it here.
+  const cfgText = run("docker", composeArgs("config", "--format", "json"), { env: stackEnv });
+  const cfg = JSON.parse(cfgText);
+  const kcEnv = cfg.services?.keycloak?.environment || {};
+  const parity = {};
+  for (const key of ["KEYCLOAK_DEMO_PROVIDER_ADMIN_PASSWORD", "KEYCLOAK_DEMO_PROVIDER_OPERATOR_PASSWORD", "KEYCLOAK_DEMO_CUSTOMER_VIEWER_PASSWORD"]) {
+    parity[key] = kcEnv[key] === stackEnv[key];
+  }
+  const envFilePresent = fs.existsSync(path.join(ROOT, ".env"));
+  console.log(`INFO: compose env parity (values never printed): ${JSON.stringify(parity)}; KC_HOSTNAME=${kcEnv.KC_HOSTNAME}; repo-root .env present=${envFilePresent}`);
   return `postgres migrations=${files.length} + demo seed; keycloak+api healthy (project ${COMPOSE_PROJECT})`;
 }
 
