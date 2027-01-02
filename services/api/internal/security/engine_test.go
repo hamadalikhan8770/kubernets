@@ -103,9 +103,12 @@ func TestEvaluateUnrestrictedPodFiresEveryCheck(t *testing.T) {
 		Namespace: "default", Name: "naked-0", Phase: "Running", Ready: true,
 		Security: &contract.PodSecurity{
 			HostNetwork: true,
-			Containers: []contract.PodContainerSecurity{
-				{Name: "main", Image: "nginx"},
-			},
+			Containers: []contract.PodContainerSecurity{{
+				Name:            "main",
+				Image:           "nginx",
+				Privileged:      boolPtr(true),
+				CapabilitiesAdd: []string{"SYS_ADMIN"},
+			}},
 		},
 	}
 	wantIDs(t, Evaluate(snapshotWith(pod)),

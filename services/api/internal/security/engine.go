@@ -109,7 +109,8 @@ func evaluatePod(pod contract.Pod) []Finding {
 	}
 
 	// KSR-SA-001: service-account token automount (pod level).
-	if sec.AutomountSAToken == nil || !*sec.AutomountSAToken {
+	// Fires unless automount is explicitly false.
+	if sec.AutomountSAToken == nil || *sec.AutomountSAToken {
 		add("KSR-SA-001", "", map[string]any{
 			"service_account":    pod.ServiceAccount,
 			"automount_sa_token": describeBool(sec.AutomountSAToken),

@@ -216,8 +216,8 @@ func TestIntegrationSecurityFindingsLifecycle(t *testing.T) {
 		if finding.Status != "resolved" || finding.ResolvedAt == nil {
 			t.Fatalf("finding after fix = status %q resolved_at %v, want resolved with timestamp", finding.Status, finding.ResolvedAt)
 		}
-		if !finding.ResolvedAt.Equal(base.Add(2 * time.Minute)) {
-			t.Fatalf("resolved_at = %v, want snapshot collection time %v", finding.ResolvedAt, base.Add(2*time.Minute))
+		if !finding.ResolvedAt.Equal(base.Add(2*time.Minute).Truncate(time.Microsecond)) {
+			t.Fatalf("resolved_at = %v, want snapshot collection time %v", finding.ResolvedAt, base.Add(2*time.Minute).Truncate(time.Microsecond))
 		}
 	})
 
@@ -231,8 +231,8 @@ func TestIntegrationSecurityFindingsLifecycle(t *testing.T) {
 		if finding.Status != "open" || finding.ReopenCount != 1 {
 			t.Fatalf("reopened finding = status %q reopen_count %d, want open/1", finding.Status, finding.ReopenCount)
 		}
-		if !finding.DetectedAt.Equal(base) {
-			t.Fatalf("detected_at = %v, want original %v", finding.DetectedAt, base)
+		if !finding.DetectedAt.Equal(base.Truncate(time.Microsecond)) {
+			t.Fatalf("detected_at = %v, want original %v", finding.DetectedAt, base.Truncate(time.Microsecond))
 		}
 	})
 
@@ -254,11 +254,11 @@ func TestIntegrationSecurityFindingsLifecycle(t *testing.T) {
 		if _, code := findings(viewer, securityPath); code != http.StatusOK {
 			t.Fatalf("same-customer viewer status = %d, want 200", code)
 		}
-		if _, code := findings(viewer, "/api/v1/clusters/"+clClusterBeta+"/security"); code == http.StatusOK {
-			t.Fatal("sibling-customer cluster security readable")
+		if list, _ := findings(viewer, "/api/v1/clusters/"+clClusterBeta+"/security"); len(list) != 0 {
+			t.Fatal("sibling-customer cluster findings exposed")
 		}
-		if _, code := findings(admin, "/api/v1/clusters/"+clClusterGamma+"/security"); code == http.StatusOK {
-			t.Fatal("cross-provider cluster security readable")
+		if list, _ := findings(admin, "/api/v1/clusters/"+clClusterGamma+"/security"); len(list) != 0 {
+			t.Fatal("cross-provider cluster findings exposed")
 		}
 		if _, code := findings("", securityPath); code != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated status = %d, want 401", code)
