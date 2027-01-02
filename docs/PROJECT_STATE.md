@@ -14,7 +14,8 @@ require explicit user approval.
 **Current milestone (2027-01-02): Phase 6 (Module 3, Kubernetes upgrade
 readiness) is COMPLETE; Phase 7 (Module 4, security and reliability checks)
 is IMPLEMENTED on the session feature branch (catalogue `2027-01-02.1`,
-zero new collector RBAC permissions), pending PR CI and merge review.**
+zero new collector RBAC permissions), PR #59 CI run `53352287345` passed 12/12 jobs; merge pending
+owner authorization.**
 See `docs/roadmap/PHASE_7_SECURITY_RELIABILITY_EXECUTION.md`. PR #52 implemented the documented upgrade-readiness
 surface and merged as
 `1addd21707fd7f35bdb4ca77f15ccd7a409c2b3f`; its final tested head

@@ -273,19 +273,30 @@ styling, auth unchanged.
 - [x] Engine deterministic; lifecycle dedupe/resolve/reopen; stale-safe
       (resolution requires a capable snapshot; timestamps are the
       snapshot collection times).
-- [ ] Migration 000013 up/down/up verified in CI db job. (Wired in CI;
-      verified by the PR run.)
+- [x] Migration 000013 up/down/up verified in CI db job (PR run
+      `53352287345`, "DB migrations + tenant isolation" PASS).
 - [x] API additive fields; authz/RLS unchanged (`reports.read` + forced
       RLS, as before).
 - [x] Dashboard shows real findings with honest empty/error/stale states;
       "planned" framing removed only where the engine now backs it
       (remediation remains planned/Phase 8).
-- [ ] Tests: Go unit+integration, frontend suites, build, CI 12/12.
+- [x] Tests: Go unit+integration, frontend suites, build, CI 12/12.
       Local evidence (this sandbox has no Go/Docker): `npm run
       typecheck` PASS; `test:dashboard` PASS (incl. new security guard,
       pod-security inventory and details-parser cases); `test:auth`
-      PASS; `next build` PASS (12 routes). Go compilation/tests and the
-      PostgreSQL integration lifecycle are verified by CI runners.
+      PASS; `next build` PASS (12 routes). CI run `53352287345` on PR
+      #59: **12/12 PASS** — structure, PowerShell, gitleaks, npm audit,
+      govulncheck, gofmt (via a temporary branch-scoped autofix whose
+      formatting was adopted file-by-file, vendor excluded, then
+      removed), Docker, Helm, DB migrations + tenant isolation,
+      Go integration (PostgreSQL lifecycle + tenant scope), Keycloak
+      smoke, OIDC e2e, and the Phase 4 live Kind e2e (real collector
+      → API → engine path). Three defects were found and fixed during
+      the run cycle: an inverted SA-automount condition, a wrong
+      deployments path in the extraction test, and the Kind harness
+      collector-version coupling after the chart appVersion bump;
+      plus a microsecond-rounding flake in the integration fixture,
+      fixed by truncating fixture timestamps before ingest.
 - [x] Docs: PROJECT_STATE, master plan, collector/API READMEs updated;
       Linear KUB-20 updated with evidence (KUB-22 dashboard view follows
       the same evidence trail).
