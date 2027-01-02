@@ -304,8 +304,8 @@ func Create(tx *sql.Tx, scope reports.Scope, actor reports.Actor, in CreateInput
 	}
 
 	var item Item
-	var sourceType, sourceID, createdBy, assignee sql.NullString
-	var dueAtScanned, resolvedScanned sql.NullTime
+	var sourceTypeScanned, sourceIDScanned, createdByScanned, assigneeScanned sql.NullString
+	var insertDueScanned, insertResolvedScanned sql.NullTime
 	err := tx.QueryRow(
 		`INSERT INTO remediation_items (provider_id, customer_id, cluster_id,
 		                                title, description, priority,
@@ -320,12 +320,12 @@ func Create(tx *sql.Tx, scope reports.Scope, actor reports.Actor, in CreateInput
 		in.Description, in.Priority, sourceType, sourceID, createdBy, assignee, in.DueAt,
 	).Scan(&item.ID, &item.ProviderID, &item.CustomerID, &item.ClusterID,
 		&item.Title, &item.Description, &item.Priority, &item.Status,
-		&sourceType, &sourceID, &createdBy, &assignee,
-		&dueAtScanned, &item.CreatedAt, &resolvedScanned)
+		&sourceTypeScanned, &sourceIDScanned, &createdByScanned, &assigneeScanned,
+		&insertDueScanned, &item.CreatedAt, &insertResolvedScanned)
 	if err != nil {
 		return Item{}, fmt.Errorf("create remediation item: %w", err)
 	}
-	applyItemNulls(&item, sourceType, sourceID, createdBy, assignee, dueAtScanned, resolvedScanned)
+	applyItemNulls(&item, sourceTypeScanned, sourceIDScanned, createdByScanned, assigneeScanned, insertDueScanned, insertResolvedScanned)
 	if err := writeEvent(tx, scope, item.ID, actor, "created",
 		nil, &item.Status, nil, item.Assignee, ""); err != nil {
 		return Item{}, err
