@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-
 )
 
 // ContentVersion is stamped into every generated report so the
@@ -140,43 +139,43 @@ type Report struct {
 
 // ReportSummary is the list-view projection (no content body).
 type ReportSummary struct {
-	ID               string     `json:"id"`
-	Title            string     `json:"title"`
-	GeneratedAt      time.Time  `json:"generated_at"`
-	GeneratedBy      *string    `json:"generated_by_user_id,omitempty"`
-	ContentVersion   string     `json:"content_version"`
-	SourceCollected  *time.Time `json:"source_collected_at,omitempty"`
-	SourceStale      bool       `json:"source_stale"`
-	HealthStatus     string     `json:"health_status"`
-	DriftOpen        int        `json:"drift_open"`
-	SecurityOpen     int        `json:"security_open"`
-	UpgradeStatus    string     `json:"upgrade_status"`
+	ID              string     `json:"id"`
+	Title           string     `json:"title"`
+	GeneratedAt     time.Time  `json:"generated_at"`
+	GeneratedBy     *string    `json:"generated_by_user_id,omitempty"`
+	ContentVersion  string     `json:"content_version"`
+	SourceCollected *time.Time `json:"source_collected_at,omitempty"`
+	SourceStale     bool       `json:"source_stale"`
+	HealthStatus    string     `json:"health_status"`
+	DriftOpen       int        `json:"drift_open"`
+	SecurityOpen    int        `json:"security_open"`
+	UpgradeStatus   string     `json:"upgrade_status"`
 }
 
 // Schedule is a persisted report-generation schedule.
 type Schedule struct {
-	ID               string     `json:"id"`
-	ProviderID       string     `json:"provider_id"`
-	CustomerID       string     `json:"customer_id"`
-	ClusterID        string     `json:"cluster_id"`
-	IntervalHours    int        `json:"interval_hours"`
-	Enabled          bool       `json:"enabled"`
-	NextRunAt        time.Time  `json:"next_run_at"`
-	CreatedBy        *string    `json:"created_by_user_id,omitempty"`
-	LastReportID     *string    `json:"last_report_id,omitempty"`
-	CreatedAt        time.Time  `json:"created_at"`
+	ID            string    `json:"id"`
+	ProviderID    string    `json:"provider_id"`
+	CustomerID    string    `json:"customer_id"`
+	ClusterID     string    `json:"cluster_id"`
+	IntervalHours int       `json:"interval_hours"`
+	Enabled       bool      `json:"enabled"`
+	NextRunAt     time.Time `json:"next_run_at"`
+	CreatedBy     *string   `json:"created_by_user_id,omitempty"`
+	LastReportID  *string   `json:"last_report_id,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // DueSchedule is one row returned by due_report_schedules().
 type DueSchedule struct {
-	ScheduleID    string
-	ProviderID    string
-	CustomerID    string
-	ClusterID     string
-	IntervalHours int
-	NextRunAt     time.Time
+	ScheduleID     string
+	ProviderID     string
+	CustomerID     string
+	ClusterID      string
+	IntervalHours  int
+	NextRunAt      time.Time
 	CreatorSubject string
-	CreatorRole   string
+	CreatorRole    string
 }
 
 // ListDueSchedules reads due schedules through the SECURITY

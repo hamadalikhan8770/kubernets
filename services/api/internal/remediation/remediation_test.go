@@ -86,9 +86,9 @@ func TestValidateComment(t *testing.T) {
 func TestParseFiltersStrict(t *testing.T) {
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	good, err := parseFilters(url.Values{
-		"status":    {"blocked"},
-		"overdue":   {"true"},
-		"limit":     {"10"},
+		"status":     {"blocked"},
+		"overdue":    {"true"},
+		"limit":      {"10"},
 		"due_before": {"2027-01-01T00:00:00Z"},
 	}, now)
 	if err != nil {

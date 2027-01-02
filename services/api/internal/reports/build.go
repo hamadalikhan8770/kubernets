@@ -22,16 +22,16 @@ const (
 // ReportContent is the deterministic v1 report body. Field order
 // follows the struct declaration for stable serialization.
 type ReportContent struct {
-	ContentVersion string        `json:"content_version"`
-	GeneratedAt    time.Time     `json:"generated_at"`
-	ProviderID     string        `json:"provider_id"`
-	CustomerID     string        `json:"customer_id"`
-	ClusterID      string        `json:"cluster_id"`
-	Health         HealthSection `json:"health"`
-	Drift          DriftSection  `json:"drift"`
-	Upgrade        UpgradeSection `json:"upgrade"`
+	ContentVersion string          `json:"content_version"`
+	GeneratedAt    time.Time       `json:"generated_at"`
+	ProviderID     string          `json:"provider_id"`
+	CustomerID     string          `json:"customer_id"`
+	ClusterID      string          `json:"cluster_id"`
+	Health         HealthSection   `json:"health"`
+	Drift          DriftSection    `json:"drift"`
+	Upgrade        UpgradeSection  `json:"upgrade"`
 	Security       SecuritySection `json:"security"`
-	Limitations    []string      `json:"limitations"`
+	Limitations    []string        `json:"limitations"`
 }
 
 // HealthSection mirrors Module 1's latest snapshot.
@@ -52,21 +52,21 @@ type HealthSection struct {
 
 // DriftFinding is one configuration_drift row in the report.
 type DriftFinding struct {
-	ID               string         `json:"id"`
-	ResourceKind     string         `json:"resource_kind"`
-	ResourceNamespace *string       `json:"resource_namespace,omitempty"`
-	ResourceName     string         `json:"resource_name"`
-	Severity         string         `json:"severity"`
-	Message          string         `json:"message"`
-	FindingKey       *string        `json:"finding_key,omitempty"`
-	BaselineRevision int64          `json:"baseline_revision"`
-	Status           string         `json:"status"`
-	DetectedAt       time.Time      `json:"detected_at"`
-	LastSeenAt       *time.Time     `json:"last_seen_at,omitempty"`
-	ReopenCount      int            `json:"reopen_count"`
-	RemediatedAt     *time.Time     `json:"remediated_at,omitempty"`
-	Expected         map[string]any `json:"expected,omitempty"`
-	Observed         map[string]any `json:"observed,omitempty"`
+	ID                string         `json:"id"`
+	ResourceKind      string         `json:"resource_kind"`
+	ResourceNamespace *string        `json:"resource_namespace,omitempty"`
+	ResourceName      string         `json:"resource_name"`
+	Severity          string         `json:"severity"`
+	Message           string         `json:"message"`
+	FindingKey        *string        `json:"finding_key,omitempty"`
+	BaselineRevision  int64          `json:"baseline_revision"`
+	Status            string         `json:"status"`
+	DetectedAt        time.Time      `json:"detected_at"`
+	LastSeenAt        *time.Time     `json:"last_seen_at,omitempty"`
+	ReopenCount       int            `json:"reopen_count"`
+	RemediatedAt      *time.Time     `json:"remediated_at,omitempty"`
+	Expected          map[string]any `json:"expected,omitempty"`
+	Observed          map[string]any `json:"observed,omitempty"`
 }
 
 // DriftSection mirrors Module 2 findings.
@@ -80,35 +80,35 @@ type DriftSection struct {
 
 // UpgradeSection mirrors Module 3's latest assessment.
 type UpgradeSection struct {
-	Availability       string          `json:"availability"`
-	AsOf               *time.Time      `json:"as_of,omitempty"`
-	Status             string          `json:"status,omitempty"`
-	CurrentVersion     string          `json:"current_version,omitempty"`
-	TargetVersion      string          `json:"target_version,omitempty"`
-	Blockers           json.RawMessage `json:"blockers,omitempty"`
-	Findings           json.RawMessage `json:"findings,omitempty"`
-	Evidence           json.RawMessage `json:"evidence,omitempty"`
-	DatasetVersion     string          `json:"dataset_version,omitempty"`
-	SnapshotCollected  *time.Time      `json:"snapshot_collected_at,omitempty"`
-	Note               string          `json:"note,omitempty"`
+	Availability      string          `json:"availability"`
+	AsOf              *time.Time      `json:"as_of,omitempty"`
+	Status            string          `json:"status,omitempty"`
+	CurrentVersion    string          `json:"current_version,omitempty"`
+	TargetVersion     string          `json:"target_version,omitempty"`
+	Blockers          json.RawMessage `json:"blockers,omitempty"`
+	Findings          json.RawMessage `json:"findings,omitempty"`
+	Evidence          json.RawMessage `json:"evidence,omitempty"`
+	DatasetVersion    string          `json:"dataset_version,omitempty"`
+	SnapshotCollected *time.Time      `json:"snapshot_collected_at,omitempty"`
+	Note              string          `json:"note,omitempty"`
 }
 
 // SecurityFinding is one security_findings row in the report.
 type SecurityFinding struct {
-	ID              string          `json:"id"`
-	CheckID         *string         `json:"check_id,omitempty"`
-	Category        string          `json:"category"`
-	Severity        string          `json:"severity"`
-	Title           string          `json:"title"`
-	ResourceKind    string          `json:"resource_kind"`
-	ResourceNamespace *string       `json:"resource_namespace,omitempty"`
-	ResourceName    string          `json:"resource_name"`
-	Status          string          `json:"status"`
-	DetectedAt      time.Time       `json:"detected_at"`
-	LastSeenAt      *time.Time      `json:"last_seen_at,omitempty"`
-	ResolvedAt      *time.Time      `json:"resolved_at,omitempty"`
-	ReopenCount     int             `json:"reopen_count"`
-	Details         json.RawMessage `json:"details,omitempty"`
+	ID                string          `json:"id"`
+	CheckID           *string         `json:"check_id,omitempty"`
+	Category          string          `json:"category"`
+	Severity          string          `json:"severity"`
+	Title             string          `json:"title"`
+	ResourceKind      string          `json:"resource_kind"`
+	ResourceNamespace *string         `json:"resource_namespace,omitempty"`
+	ResourceName      string          `json:"resource_name"`
+	Status            string          `json:"status"`
+	DetectedAt        time.Time       `json:"detected_at"`
+	LastSeenAt        *time.Time      `json:"last_seen_at,omitempty"`
+	ResolvedAt        *time.Time      `json:"resolved_at,omitempty"`
+	ReopenCount       int             `json:"reopen_count"`
+	Details           json.RawMessage `json:"details,omitempty"`
 }
 
 // SecuritySection mirrors Module 4 findings plus the capability

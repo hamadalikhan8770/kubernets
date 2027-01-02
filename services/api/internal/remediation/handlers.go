@@ -138,14 +138,14 @@ func CreateHandler(db *sql.DB) http.Handler {
 // ---- reads ----
 
 type listFilters struct {
-	Status       string
-	Priority     string
-	AssigneeID   string // "" = any, "unassigned", or uuid
-	HasAssignee  bool
-	Overdue      bool
-	DueBefore    *time.Time
-	Limit        int
-	Now          time.Time
+	Status      string
+	Priority    string
+	AssigneeID  string // "" = any, "unassigned", or uuid
+	HasAssignee bool
+	Overdue     bool
+	DueBefore   *time.Time
+	Limit       int
+	Now         time.Time
 }
 
 // parseFilters strictly validates the remediation list query.

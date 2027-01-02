@@ -75,6 +75,7 @@ const (
 
 // MaxCommentLength bounds comment bodies.
 const MaxCommentLength = 4000
+
 // MaxTitleLength bounds item titles.
 const MaxTitleLength = 300
 
@@ -95,35 +96,35 @@ var (
 
 // Item is one remediation_items row with lifecycle columns.
 type Item struct {
-	ID              string     `json:"id"`
-	ProviderID      string     `json:"provider_id"`
-	CustomerID      string     `json:"customer_id"`
-	ClusterID       string     `json:"cluster_id"`
-	Title           string     `json:"title"`
-	Description     string     `json:"description"`
-	Priority        string     `json:"priority"`
-	Status          string     `json:"status"`
-	SourceType      *string    `json:"source_type,omitempty"`
-	SourceID        *string    `json:"source_id,omitempty"`
-	CreatedBy       *string    `json:"created_by_user_id,omitempty"`
-	Assignee        *string    `json:"assignee_user_id,omitempty"`
-	DueAt           *time.Time `json:"due_at,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	ResolvedAt      *time.Time `json:"resolved_at,omitempty"`
-	EventCount      int        `json:"event_count"`
+	ID          string     `json:"id"`
+	ProviderID  string     `json:"provider_id"`
+	CustomerID  string     `json:"customer_id"`
+	ClusterID   string     `json:"cluster_id"`
+	Title       string     `json:"title"`
+	Description string     `json:"description"`
+	Priority    string     `json:"priority"`
+	Status      string     `json:"status"`
+	SourceType  *string    `json:"source_type,omitempty"`
+	SourceID    *string    `json:"source_id,omitempty"`
+	CreatedBy   *string    `json:"created_by_user_id,omitempty"`
+	Assignee    *string    `json:"assignee_user_id,omitempty"`
+	DueAt       *time.Time `json:"due_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	ResolvedAt  *time.Time `json:"resolved_at,omitempty"`
+	EventCount  int        `json:"event_count"`
 }
 
 // Event is one append-only remediation_events row.
 type Event struct {
-	ID             string    `json:"id"`
-	EventType      string    `json:"event_type"`
-	ActorUserID    *string   `json:"actor_user_id,omitempty"`
-	FromStatus     *string   `json:"from_status,omitempty"`
-	ToStatus       *string   `json:"to_status,omitempty"`
-	FromAssignee   *string   `json:"from_assignee_user_id,omitempty"`
-	ToAssignee     *string   `json:"to_assignee_user_id,omitempty"`
-	Note           string    `json:"note"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID           string    `json:"id"`
+	EventType    string    `json:"event_type"`
+	ActorUserID  *string   `json:"actor_user_id,omitempty"`
+	FromStatus   *string   `json:"from_status,omitempty"`
+	ToStatus     *string   `json:"to_status,omitempty"`
+	FromAssignee *string   `json:"from_assignee_user_id,omitempty"`
+	ToAssignee   *string   `json:"to_assignee_user_id,omitempty"`
+	Note         string    `json:"note"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // Assignee is a provider user an item can be assigned to.
@@ -521,7 +522,7 @@ func Comment(tx *sql.Tx, scope reports.Scope, actor reports.Actor, itemID, body 
 	}
 	if err := reports.WriteAudit(tx, scope, actor, "remediation.commented",
 		"remediation_item", itemID, map[string]any{
-			"cluster_id": scope.ClusterID,
+			"cluster_id":  scope.ClusterID,
 			"body_length": len(body),
 		}); err != nil {
 		return Event{}, err
