@@ -13,10 +13,13 @@ require explicit user approval.
 ## Current milestone
 **Current milestone (2027-01-02): Phase 6 (Module 3, Kubernetes upgrade
 readiness) is COMPLETE; Phase 7 (Module 4, security and reliability checks)
-is IMPLEMENTED on the session feature branch (catalogue `2027-01-02.1`,
-zero new collector RBAC permissions), PR #59 CI run `53352287345` passed 12/12 jobs; merge pending
-owner authorization.**
-See `docs/roadmap/PHASE_7_SECURITY_RELIABILITY_EXECUTION.md`. PR #52 implemented the documented upgrade-readiness
+is COMPLETE — merged through PR #59 as `fd9a625e359c4ed0086e96462709ae7057a2d784`
+(tested PR head `e3bd8a4fb616d42c52adf0ed0917ea2f9f743709`; CI run
+`53353794375` passed 12/12 jobs; catalogue `2027-01-02.1`, zero new
+collector RBAC permissions). Phase 8 (Module 5, customer reports &
+remediation tracking) is the active implementation milestone.**
+See `docs/roadmap/PHASE_7_SECURITY_RELIABILITY_EXECUTION.md` and
+`docs/roadmap/PHASE_8_REPORTS_REMEDIATION_EXECUTION.md`. PR #52 implemented the documented upgrade-readiness
 surface and merged as
 `1addd21707fd7f35bdb4ca77f15ccd7a409c2b3f`; its final tested head
 `1da5bd16447a26223c2bd8b04677a47e3ba6780f` passed all nine CI jobs in run
@@ -53,9 +56,8 @@ upgrade readiness. Security (Phase 7) is implemented: findings are produced by t
 versioned catalogue engine from collector-reported pod metadata, and the
 UI distinguishes "no findings in the latest evaluation" from "collector
 does not report security metadata" — empty lists are never shown as a
-security pass. Reports/remediation (Phase 8) remain a **planned** engine
-over real stored rows — that table exists but no producing workflow is
-implemented. Cluster self-registration remains **deferred**: there is no
+security pass. Reports/remediation (Phase 8) are in active implementation
+on the Phase 8 feature branch (see the Phase 8 execution specification). Cluster self-registration remains **deferred**: there is no
 registration API, and the UI shows an honest planned notice rather than a
 fake save; the backend design is recorded in
 `docs/roadmap/PHASE_3_DASHBOARD_COMPLETION_EXECUTION.md`. OIDC PKCE,
@@ -105,8 +107,9 @@ integration tests; no Kubernetes cluster was used for those phases. Phase 4
 live-cluster verification is COMPLETE via PR #56 (CI run 53216623152), and the
 production identity-provider decision remains pending; Phase 6 upgrade
 readiness is COMPLETE via PR #52;
-Phase 7 security and reliability checks are IMPLEMENTED on the session
-feature branch pending PR merge (see the Phase 7 execution specification).
+Phase 7 security and reliability checks are COMPLETE (merged via PR #59,
+`fd9a625e359c4ed0086e96462709ae7057a2d784`; see the Phase 7 execution
+specification). Phase 8 reports & remediation is in progress.
 
 **Repository and engineering foundation: COMPLETE** (KUB-5 scaffold → KUB-6 CI/protection → KUB-7 Docker/Helm → KUB-8 tenant schema → KUB-37/KUB-38/KUB-39 security corrections).
 **Authentication and multi-tenancy foundations: COMPLETE** (KUB-41 JWT/JWKS → KUB-40 middleware → KUB-43 tenant context → KUB-44 connection identity → KUB-42 RBAC → KUB-45 evaluation → KUB-47 hardening; branch protection completed under KUB-46). **KUB-9 (parent epic) is PARKED** in Linear (Todo, unstarted, unassigned; sub-issues proceed as separately approved phases). **Phase 1 (KUB-49): COMPLETE** — server PostgreSQL pool from `DATABASE_URL` (fail-closed 503 degradation, no privileged fallback) + first tenant-scoped read-only route `GET /api/v1/clusters` (`reports.read` + `tenanttx.WithTxReadOnly`, one fixed static SELECT with no bind parameters or request-controlled interpolation, real PostgreSQL 16 integration tests in the required CI job).
@@ -261,7 +264,9 @@ Phase 6 implementation (COMPLETE; merged in PR #52; see
   PR #52 merged as `1addd21707fd7f35bdb4ca77f15ccd7a409c2b3f`; final PR head
   `1da5bd16447a26223c2bd8b04677a47e3ba6780f` passed nine jobs in run
   `53179216804`, and post-merge `main` run `53179427973` passed nine jobs.
-  Phase 7 is implemented on the session feature branch pending merge.
+  Phase 7 is COMPLETE (PR #59 merged as
+  `fd9a625e359c4ed0086e96462709ae7057a2d784`; tested head
+  `e3bd8a4fb616d42c52adf0ed0917ea2f9f743709`, CI run `53353794375` 12/12).
 
 Not built / still blocked:
 - Production identity provider configuration, user/role provisioning,

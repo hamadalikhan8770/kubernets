@@ -343,9 +343,11 @@ branch-protection settings were changed.
 
 ### Phase 7 — Module 4: security and reliability checks
 
-- **Status:** IMPLEMENTED on the session feature branch, pending PR CI and
-  merge (execution specification:
-  `docs/roadmap/PHASE_7_SECURITY_RELIABILITY_EXECUTION.md`).
+- **Status:** COMPLETE. Merged through PR #59 as
+  `fd9a625e359c4ed0086e96462709ae7057a2d784` (tested PR head
+  `e3bd8a4fb616d42c52adf0ed0917ea2f9f743709`; CI run `53353794375`
+  12/12 PASS). Execution specification:
+  `docs/roadmap/PHASE_7_SECURITY_RELIABILITY_EXECUTION.md`.
 - **Objective:** evaluate approved Kubernetes security/reliability controls
   without reading Secret contents.
 - **Delivered:** additive schema-v1 collector metadata (capability marker +
@@ -371,8 +373,9 @@ branch-protection settings were changed.
 
 ### Phase 8 — Module 5: reports and remediation
 
-- **Status:** NOT STARTED (remediation schema/list endpoint only in current
-  branch).
+- **Status:** IN PROGRESS on the Phase 8 feature branch (execution
+  specification: `docs/roadmap/PHASE_8_REPORTS_REMEDIATION_EXECUTION.md`;
+  Linear KUB-23/KUB-24/KUB-25).
 - **Objective:** produce customer health reports and manage remediation work.
 - **Files:** `remediation_items` table and `remediation` list endpoint in
   current branch.
