@@ -427,7 +427,7 @@ func TestCollectExtractsPodSecurityMetadataWithoutSecretValues(t *testing.T) {
 						map[string]any{"type": "Ready", "status": "True"}}},
 				},
 			}})
-		case "/api/v1/namespaces/default/deployments":
+		case "/apis/apps/v1/namespaces/default/deployments":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
 		case "/api/v1/namespaces/default/events":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
