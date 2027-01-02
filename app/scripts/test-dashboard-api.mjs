@@ -4,8 +4,23 @@
 // (Node >= 22 type stripping for the .ts helper import).
 import assert from "node:assert/strict";
 import {
+  canWritePhase8,
   describeDashboardError,
+  fetchAssignees,
   fetchClusterHealth,
+  fetchRemediationDetail,
+  fetchRemediationItems,
+  fetchReports,
+  fetchReportSchedules,
+  generateReport,
+  isAssignee,
+  isRemediationEvent,
+  isRemediationItemView,
+  isReportContent,
+  isReportSchedule,
+  isReportSummary,
+  remediationQuery,
+  transitionRemediationItem,
   isDriftFinding,
   isHealthView,
   isRemediationItem,
@@ -620,3 +635,105 @@ assert.equal(effectiveStatus(regressionClusters[5], regressionResults.r6), "unav
 
 console.log("Dashboard metrics derivation tests: PASS");
 console.log("Dashboard unavailable-health regression tests: PASS");
+
+// --- Phase 8: reports & remediation guards/loaders -------------------
+const phase8Cluster = "11111111-1111-4111-8111-111111111111";
+
+const validSummary = {
+  id: "rpt-1", title: "Weekly", generated_at: "2026-12-31T12:00:00Z",
+  generated_by_user_id: "u1", content_version: "1.0",
+  source_collected_at: "2026-12-31T11:58:00Z", source_stale: false,
+  health_status: "healthy", drift_open: 1, security_open: 2, upgrade_status: "blocked",
+};
+assert.equal(isReportSummary(validSummary), true, "valid report summary rejected");
+assert.equal(isReportSummary({ ...validSummary, drift_open: "1" }), false, "string drift_open accepted");
+assert.equal(isReportSummary({ ...validSummary, source_stale: "false" }), false, "string source_stale accepted");
+const { source_collected_at: _drop, ...summaryNoSource } = validSummary;
+assert.equal(isReportSummary(summaryNoSource), false, "missing source_collected_at accepted (API always sends it)");
+
+const validContent = {
+  content_version: "1.0", generated_at: "2026-12-31T12:00:00Z",
+  provider_id: "p1", customer_id: "c1", cluster_id: phase8Cluster,
+  health: { availability: "available", stale: true, status: "degraded" },
+  drift: { availability: "available", total: 1, open: 1, findings: [] },
+  upgrade: { availability: "unavailable", note: "No upgrade readiness assessment has been recorded for this cluster." },
+  security: { availability: "unavailable", total: 0, open: 0, findings: [], note: "no metadata" },
+  limitations: ["Point-in-time snapshot."],
+};
+assert.equal(isReportContent(validContent), true, "valid report content rejected");
+assert.equal(isReportContent({ ...validContent, health: { availability: "pass", stale: false } }), false,
+  "invented 'pass' availability accepted");
+assert.equal(isReportContent({ ...validContent, limitations: "none" }), false, "non-array limitations accepted");
+
+const validSchedule = {
+  id: "s1", provider_id: "p1", customer_id: "c1", cluster_id: phase8Cluster,
+  interval_hours: 168, enabled: true, next_run_at: "2027-01-07T12:00:00Z",
+  created_by_user_id: "u1", last_report_id: null, created_at: "2026-12-31T12:00:00Z",
+};
+assert.equal(isReportSchedule(validSchedule), true, "valid schedule rejected");
+assert.equal(isReportSchedule({ ...validSchedule, interval_hours: "168" }), false, "string interval accepted");
+
+const validItem = {
+  id: "i1", provider_id: "p1", customer_id: "c1", cluster_id: phase8Cluster,
+  title: "Rotate cert", description: "expiring", priority: "high", status: "blocked",
+  source_type: "security_finding", source_id: "f1",
+  created_by_user_id: "u1", assignee_user_id: null, due_at: "2027-01-02T00:00:00Z",
+  created_at: "2026-12-31T12:00:00Z", resolved_at: null, event_count: 3,
+};
+assert.equal(isRemediationItemView(validItem), true, "valid remediation item rejected");
+assert.equal(isRemediationItemView({ ...validItem, status: "doing" }), false, "unknown status accepted");
+const { event_count: _dropCount, ...itemNoCount } = validItem;
+assert.equal(isRemediationItemView(itemNoCount), false, "missing event_count accepted");
+// omitempty pointer fields may be absent entirely.
+const { assignee_user_id: _a, due_at: _d, resolved_at: _r, ...itemSparse } = validItem;
+assert.equal(isRemediationItemView(itemSparse), true, "absent omitempty pointers rejected");
+
+const validEvent = {
+  id: "e1", event_type: "status_changed", actor_user_id: "u1",
+  from_status: "open", to_status: "acknowledged",
+  from_assignee_user_id: null, to_assignee_user_id: null,
+  note: "", created_at: "2026-12-31T12:05:00Z",
+};
+assert.equal(isRemediationEvent(validEvent), true, "valid event rejected");
+assert.equal(isRemediationEvent({ ...validEvent, note: 42 }), false, "numeric note accepted");
+assert.equal(isAssignee({ id: "u1", email: "a@b.example", display_name: "A", role: "provider_admin" }), true);
+assert.equal(isAssignee({ id: "u1", email: "a@b.example", display_name: "A" }), false, "missing role accepted");
+
+assert.equal(canWritePhase8("provider_admin"), true);
+assert.equal(canWritePhase8("provider_operator"), true);
+assert.equal(canWritePhase8("customer_viewer"), false);
+assert.equal(canWritePhase8(null), false);
+assert.equal(canWritePhase8("superadmin"), false);
+
+assert.equal(remediationQuery({}), "");
+assert.match(remediationQuery({ status: "open", overdue: true }), /status=open/);
+assert.match(remediationQuery({ status: "open", overdue: true }), /overdue=true/);
+assert.match(remediationQuery({ assigneeUserId: "unassigned" }), /assignee_user_id=unassigned/);
+
+// Loader validation branches are covered by the guard assertions
+// above (moduleList + per-item guards reject malformed lists).
+
+const transitionBody = async (path, init) => {
+  assert.equal(init.method, "POST");
+  const body = JSON.parse(init.body);
+  assert.equal(body.to_status, "acknowledged");
+  assert.equal(body.idempotency_key, "key-1");
+  assert.match(path, /\/remediation\/i1\/transition$/);
+  return {
+    ok: true, status: 200,
+    json: async () => ({ ...validItem, status: "acknowledged" }),
+  };
+};
+const transitionResult = await transitionRemediationItem(phase8Cluster, "i1", "acknowledged", "key-1", transitionBody);
+assert.equal(transitionResult.ok, true, "valid transition response rejected");
+
+const generateResult = await generateReport(phase8Cluster, { title: "W" }, async () => ({
+  ok: true, status: 201,
+  json: async () => ({
+    ...validSummary, provider_id: "p1", customer_id: "c1", cluster_id: phase8Cluster,
+    content: validContent,
+  }),
+}));
+assert.equal(generateResult.ok, true, "valid generate response rejected");
+
+console.log("Phase 8 dashboard guard/mutation tests: PASS");

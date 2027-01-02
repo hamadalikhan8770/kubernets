@@ -450,3 +450,454 @@ export async function fetchClusterHealth(
     ? { kind: "snapshot", health: result.data }
     : { kind: "no-snapshot", health: result.data };
 }
+
+// --- Phase 8: reports & remediation (Module 5) ----------------------
+//
+// Shapes mirror services/api/internal/reports and
+// services/api/internal/remediation. Pointer fields (*string/*time)
+// serialize as the value or null (omitempty in Go drops empty
+// pointers entirely, so guards accept absent-or-null). Content
+// sections carry an explicit availability enum; the UI must never
+// render "unavailable" as a pass.
+
+export type ReportSectionAvailability = "available" | "no_data" | "unavailable";
+
+export interface ReportHealthSection {
+  availability: ReportSectionAvailability;
+  as_of?: string | null;
+  status?: string;
+  collector_version?: string;
+  schema_version?: string;
+  stale: boolean;
+  summary?: Record<string, unknown> | null;
+  note?: string;
+  security_capability?: string;
+}
+
+export interface ReportContentView {
+  content_version: string;
+  generated_at: string;
+  provider_id: string;
+  customer_id: string;
+  cluster_id: string;
+  health: ReportHealthSection;
+  drift: { availability: ReportSectionAvailability; total: number; open: number; findings: unknown[]; note?: string };
+  upgrade: { availability: ReportSectionAvailability; as_of?: string | null; status?: string; current_version?: string; target_version?: string; blockers?: unknown; findings?: unknown; evidence?: unknown; dataset_version?: string; snapshot_collected_at?: string | null; note?: string };
+  security: { availability: ReportSectionAvailability; total: number; open: number; findings: unknown[]; note?: string };
+  limitations: string[];
+}
+
+export interface ReportSummaryView {
+  id: string;
+  title: string;
+  generated_at: string;
+  generated_by_user_id?: string | null;
+  content_version: string;
+  source_collected_at?: string | null;
+  source_stale: boolean;
+  health_status: string;
+  drift_open: number;
+  security_open: number;
+  upgrade_status: string;
+}
+
+export interface ReportView extends Omit<ReportSummaryView, "health_status" | "drift_open" | "security_open" | "upgrade_status"> {
+  provider_id: string;
+  customer_id: string;
+  cluster_id: string;
+  idempotency_key?: string | null;
+  content: ReportContentView;
+}
+
+export interface ReportScheduleView {
+  id: string;
+  provider_id: string;
+  customer_id: string;
+  cluster_id: string;
+  interval_hours: number;
+  enabled: boolean;
+  next_run_at: string;
+  created_by_user_id?: string | null;
+  last_report_id?: string | null;
+  created_at: string;
+}
+
+export type RemediationStatus =
+  | "open" | "acknowledged" | "in_progress" | "blocked" | "resolved" | "dismissed";
+
+export interface RemediationItemView {
+  id: string;
+  provider_id: string;
+  customer_id: string;
+  cluster_id: string;
+  title: string;
+  description: string;
+  priority: string;
+  status: RemediationStatus;
+  source_type?: string | null;
+  source_id?: string | null;
+  created_by_user_id?: string | null;
+  assignee_user_id?: string | null;
+  due_at?: string | null;
+  created_at: string;
+  resolved_at?: string | null;
+  event_count: number;
+}
+
+export interface RemediationEventView {
+  id: string;
+  event_type: string;
+  actor_user_id?: string | null;
+  from_status?: string | null;
+  to_status?: string | null;
+  from_assignee_user_id?: string | null;
+  to_assignee_user_id?: string | null;
+  note: string;
+  created_at: string;
+}
+
+export interface AssigneeView {
+  id: string;
+  email: string;
+  display_name: string;
+  role: string;
+}
+
+const REMEDIATION_STATUSES = new Set(["open", "acknowledged", "in_progress", "blocked", "resolved", "dismissed"]);
+
+function optionalNullableString(value: Record<string, unknown>, key: string): boolean {
+  return !(key in value) || isNullableString(value[key]);
+}
+
+export function isReportSummary(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return typeof value.id === "string" &&
+    typeof value.title === "string" &&
+    typeof value.generated_at === "string" &&
+    optionalNullableString(value, "generated_by_user_id") &&
+    typeof value.content_version === "string" &&
+    isNullableStringField(value, "source_collected_at") &&
+    typeof value.source_stale === "boolean" &&
+    typeof value.health_status === "string" &&
+    isFiniteNumber(value.drift_open) &&
+    isFiniteNumber(value.security_open) &&
+    typeof value.upgrade_status === "string";
+}
+
+export function isReportSchedule(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return typeof value.id === "string" &&
+    typeof value.provider_id === "string" &&
+    typeof value.customer_id === "string" &&
+    typeof value.cluster_id === "string" &&
+    isFiniteNumber(value.interval_hours) &&
+    typeof value.enabled === "boolean" &&
+    typeof value.next_run_at === "string" &&
+    optionalNullableString(value, "created_by_user_id") &&
+    optionalNullableString(value, "last_report_id") &&
+    typeof value.created_at === "string";
+}
+
+export function isRemediationItemView(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return typeof value.id === "string" &&
+    typeof value.provider_id === "string" &&
+    typeof value.customer_id === "string" &&
+    typeof value.cluster_id === "string" &&
+    typeof value.title === "string" &&
+    typeof value.description === "string" &&
+    typeof value.priority === "string" &&
+    typeof value.status === "string" && REMEDIATION_STATUSES.has(value.status) &&
+    optionalNullableString(value, "source_type") &&
+    optionalNullableString(value, "source_id") &&
+    optionalNullableString(value, "created_by_user_id") &&
+    optionalNullableString(value, "assignee_user_id") &&
+    optionalNullableString(value, "due_at") &&
+    typeof value.created_at === "string" &&
+    optionalNullableString(value, "resolved_at") &&
+    isFiniteNumber(value.event_count);
+}
+
+export function isRemediationEvent(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return typeof value.id === "string" &&
+    typeof value.event_type === "string" &&
+    optionalNullableString(value, "actor_user_id") &&
+    optionalNullableString(value, "from_status") &&
+    optionalNullableString(value, "to_status") &&
+    optionalNullableString(value, "from_assignee_user_id") &&
+    optionalNullableString(value, "to_assignee_user_id") &&
+    typeof value.note === "string" &&
+    typeof value.created_at === "string";
+}
+
+export function isAssignee(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return typeof value.id === "string" &&
+    typeof value.email === "string" &&
+    typeof value.display_name === "string" &&
+    typeof value.role === "string";
+}
+
+function isAvailability(value: unknown): boolean {
+  return value === "available" || value === "no_data" || value === "unavailable";
+}
+
+export function isReportContent(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (typeof value.content_version !== "string" || typeof value.generated_at !== "string") return false;
+  if (!isRecord(value.health) || !isAvailability(value.health.availability)) return false;
+  if (typeof value.health.stale !== "boolean") return false;
+  if (!isRecord(value.drift) || !isAvailability(value.drift.availability)) return false;
+  if (!isFiniteNumber(value.drift.total) || !isFiniteNumber(value.drift.open)) return false;
+  if (!Array.isArray(value.drift.findings)) return false;
+  if (!isRecord(value.upgrade) || !isAvailability(value.upgrade.availability)) return false;
+  if (!isRecord(value.security) || !isAvailability(value.security.availability)) return false;
+  if (!isFiniteNumber(value.security.total) || !isFiniteNumber(value.security.open)) return false;
+  if (!Array.isArray(value.security.findings)) return false;
+  if (!Array.isArray(value.limitations) || !value.limitations.every((entry) => typeof entry === "string")) return false;
+  return true;
+}
+
+// --- loaders (guarded; a malformed 200 becomes an error, never data) ---
+
+function backendPath(clusterId: string, suffix: string): string {
+  return `/api/backend/api/v1/clusters/${encodeURIComponent(clusterId)}${suffix}`;
+}
+
+export async function fetchReports(clusterId: string): Promise<DashboardLoadResult<ReportSummaryView[]>> {
+  const result = await loadDashboardJson<unknown>(backendPath(clusterId, "/reports"), "module");
+  if (result.status === "error") return result;
+  const reports = moduleList<ReportSummaryView>(result.data, "reports", isReportSummary);
+  if (reports === null) {
+    return { status: "error", httpStatus: 200, message: "The API returned an unreadable reports response." };
+  }
+  return { status: "ok", data: reports };
+}
+
+export async function fetchReport(clusterId: string, reportId: string): Promise<DashboardLoadResult<ReportView>> {
+  const result = await loadDashboardJson<unknown>(backendPath(clusterId, `/reports/${encodeURIComponent(reportId)}`), "module");
+  if (result.status === "error") return result;
+  const data = result.data;
+  if (!isRecord(data) || !isReportContent(data.content) ||
+      typeof data.id !== "string" || typeof data.provider_id !== "string" ||
+      typeof data.customer_id !== "string" || typeof data.cluster_id !== "string" ||
+      typeof data.title !== "string" || typeof data.generated_at !== "string" ||
+      typeof data.content_version !== "string") {
+    return { status: "error", httpStatus: 200, message: "The API returned an unreadable report response." };
+  }
+  return { status: "ok", data: data as unknown as ReportView };
+}
+
+export async function fetchReportSchedules(clusterId: string): Promise<DashboardLoadResult<ReportScheduleView[]>> {
+  const result = await loadDashboardJson<unknown>(backendPath(clusterId, "/report-schedules"), "module");
+  if (result.status === "error") return result;
+  const schedules = moduleList<ReportScheduleView>(result.data, "schedules", isReportSchedule);
+  if (schedules === null) {
+    return { status: "error", httpStatus: 200, message: "The API returned an unreadable schedules response." };
+  }
+  return { status: "ok", data: schedules };
+}
+
+export interface RemediationFilters {
+  status?: string;
+  priority?: string;
+  assigneeUserId?: string; // uuid or "unassigned"
+  overdue?: boolean;
+}
+
+export function remediationQuery(filters: RemediationFilters): string {
+  const params = new URLSearchParams();
+  if (filters.status) params.set("status", filters.status);
+  if (filters.priority) params.set("priority", filters.priority);
+  if (filters.assigneeUserId) params.set("assignee_user_id", filters.assigneeUserId);
+  if (filters.overdue) params.set("overdue", "true");
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+export async function fetchRemediationItems(
+  clusterId: string,
+  filters: RemediationFilters = {},
+): Promise<DashboardLoadResult<RemediationItemView[]>> {
+  const result = await loadDashboardJson<unknown>(
+    backendPath(clusterId, `/remediation${remediationQuery(filters)}`), "module");
+  if (result.status === "error") return result;
+  const items = moduleList<RemediationItemView>(result.data, "items", isRemediationItemView);
+  if (items === null) {
+    return { status: "error", httpStatus: 200, message: "The API returned an unreadable remediation response." };
+  }
+  return { status: "ok", data: items };
+}
+
+export async function fetchRemediationDetail(
+  clusterId: string,
+  itemId: string,
+): Promise<DashboardLoadResult<{ item: RemediationItemView; events: RemediationEventView[] }>> {
+  const result = await loadDashboardJson<unknown>(
+    backendPath(clusterId, `/remediation/${encodeURIComponent(itemId)}`), "module");
+  if (result.status === "error") return result;
+  if (!isRecord(result.data) || !isRemediationItemView(result.data.item) ||
+      !Array.isArray(result.data.events) || !result.data.events.every(isRemediationEvent)) {
+    return { status: "error", httpStatus: 200, message: "The API returned an unreadable remediation detail response." };
+  }
+  return { status: "ok", data: result.data as unknown as { item: RemediationItemView; events: RemediationEventView[] } };
+}
+
+export async function fetchAssignees(clusterId: string): Promise<DashboardLoadResult<AssigneeView[]>> {
+  const result = await loadDashboardJson<unknown>(backendPath(clusterId, "/remediation/assignees"), "module");
+  if (result.status === "error") return result;
+  const assignees = moduleList<AssigneeView>(result.data, "assignees", isAssignee);
+  if (assignees === null) {
+    return { status: "error", httpStatus: 200, message: "The API returned an unreadable assignees response." };
+  }
+  return { status: "ok", data: assignees };
+}
+
+// --- mutations -------------------------------------------------------
+
+export type MutationResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; httpStatus: number | null; message: string };
+
+async function postJson<T>(
+  clusterId: string,
+  suffix: string,
+  body: unknown,
+  validate: (value: unknown) => boolean,
+  failureMessage: string,
+  fetcher: typeof fetch = fetch,
+): Promise<MutationResult<T>> {
+  let response: Response;
+  try {
+    response = await fetcher(backendPath(clusterId, suffix), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return { ok: false, httpStatus: null, message: "Could not reach the API. Your sign-in is still valid; reload to try again." };
+  }
+  if (!response.ok) {
+    return { ok: false, httpStatus: response.status, message: describeDashboardError("module", response.status) };
+  }
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    return { ok: false, httpStatus: response.status, message: failureMessage };
+  }
+  if (!validate(data)) {
+    return { ok: false, httpStatus: response.status, message: failureMessage };
+  }
+  return { ok: true, data: data as T };
+}
+
+export function generateReport(
+  clusterId: string,
+  input: { title?: string; idempotency_key?: string },
+  fetcher: typeof fetch = fetch,
+): Promise<MutationResult<ReportView>> {
+  const body: Record<string, unknown> = {};
+  if (input.title !== undefined) body.title = input.title;
+  if (input.idempotency_key !== undefined) body.idempotency_key = input.idempotency_key;
+  return postJson<ReportView>(clusterId, "/reports", body,
+    (value) => isRecord(value) && typeof value.id === "string" && isReportContent(value.content),
+    "The API returned an unreadable report response.", fetcher);
+}
+
+export function createReportSchedule(
+  clusterId: string,
+  input: { interval_hours: number; next_run_at?: string },
+): Promise<MutationResult<ReportScheduleView>> {
+  return postJson<ReportScheduleView>(clusterId, "/report-schedules", input, isReportSchedule,
+    "The API returned an unreadable schedule response.");
+}
+
+export function disableReportSchedule(
+  clusterId: string,
+  scheduleId: string,
+): Promise<MutationResult<ReportScheduleView>> {
+  return postJson<ReportScheduleView>(clusterId, `/report-schedules/${encodeURIComponent(scheduleId)}/disable`, {},
+    isReportSchedule, "The API returned an unreadable schedule response.");
+}
+
+export interface CreateRemediationInput {
+  title: string;
+  description: string;
+  priority: string;
+  source_type?: string;
+  source_id?: string;
+  assignee_user_id?: string;
+  due_at?: string;
+}
+
+export function createRemediationItem(
+  clusterId: string,
+  input: CreateRemediationInput,
+): Promise<MutationResult<RemediationItemView>> {
+  return postJson<RemediationItemView>(clusterId, "/remediation", input, isRemediationItemView,
+    "The API returned an unreadable remediation response.");
+}
+
+export function transitionRemediationItem(
+  clusterId: string,
+  itemId: string,
+  toStatus: string,
+  idempotencyKey?: string,
+  fetcher: typeof fetch = fetch,
+): Promise<MutationResult<RemediationItemView>> {
+  const body: Record<string, unknown> = { to_status: toStatus };
+  if (idempotencyKey) body.idempotency_key = idempotencyKey;
+  return postJson<RemediationItemView>(clusterId,
+    `/remediation/${encodeURIComponent(itemId)}/transition`, body, isRemediationItemView,
+    "The API returned an unreadable remediation response.", fetcher);
+}
+
+export function assignRemediationItem(
+  clusterId: string,
+  itemId: string,
+  assigneeUserId: string | null,
+): Promise<MutationResult<RemediationItemView>> {
+  return postJson<RemediationItemView>(clusterId,
+    `/remediation/${encodeURIComponent(itemId)}/assign`,
+    { assignee_user_id: assigneeUserId }, isRemediationItemView,
+    "The API returned an unreadable remediation response.");
+}
+
+export function setRemediationDue(
+  clusterId: string,
+  itemId: string,
+  dueAt: string | null,
+): Promise<MutationResult<RemediationItemView>> {
+  return postJson<RemediationItemView>(clusterId,
+    `/remediation/${encodeURIComponent(itemId)}/due`,
+    { due_at: dueAt }, isRemediationItemView,
+    "The API returned an unreadable remediation response.");
+}
+
+export function commentRemediationItem(
+  clusterId: string,
+  itemId: string,
+  body: string,
+): Promise<MutationResult<RemediationEventView>> {
+  return postJson<RemediationEventView>(clusterId,
+    `/remediation/${encodeURIComponent(itemId)}/comments`,
+    { body }, isRemediationEvent,
+    "The API returned an unreadable comment response.");
+}
+
+// Client-side mirror of the server lifecycle map, used only to
+// offer legal next actions. The server is authoritative.
+export const REMEDIATION_TRANSITIONS: Record<RemediationStatus, RemediationStatus[]> = {
+  open: ["acknowledged", "in_progress", "dismissed"],
+  acknowledged: ["in_progress", "blocked", "dismissed"],
+  in_progress: ["blocked", "resolved"],
+  blocked: ["in_progress", "dismissed"],
+  resolved: ["open"],
+  dismissed: [],
+};
+
+export function canWritePhase8(role: string | null | undefined): boolean {
+  return role === "provider_admin" || role === "provider_operator";
+}

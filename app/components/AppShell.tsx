@@ -58,8 +58,9 @@ const NAV: { href: string; label: string; icon: keyof typeof ICONS; planned?: bo
   { href: "/clusters", label: "Clusters", icon: "clusters" },
   { href: "/drift", label: "Configuration drift", icon: "drift", section: "Modules" },
   { href: "/upgrade", label: "Upgrade readiness", icon: "upgrade" },
-  { href: "/security", label: "Security & reliability", icon: "security", planned: true },
-  { href: "/remediation", label: "Reports & remediation", icon: "report", planned: true },
+  { href: "/security", label: "Security & reliability", icon: "security" },
+  { href: "/reports", label: "Customer reports", icon: "report" },
+  { href: "/remediation", label: "Remediation tracking", icon: "report" },
 ];
 
 function isActive(pathname: string, href: string): boolean {
