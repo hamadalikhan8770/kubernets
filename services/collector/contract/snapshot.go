@@ -34,6 +34,16 @@ const (
 	MaxEnvNamesPerContainer    = 128
 	MaxLabelsPerDeployment     = 32
 	MaxImageLength             = 512
+
+	// Pod security metadata collected for the Phase 7
+	// security/reliability checks. Only non-sensitive pod spec
+	// metadata is carried (securityContext booleans/ids,
+	// capability names, probe/resource presence, image
+	// references, service account name). Env values, volumes,
+	// args and commands are never collected. Bounds keep a
+	// snapshot inside MaxSnapshotBytes at realistic sizes.
+	MaxPodSecurityContainers    = 32
+	MaxCapabilitiesPerContainer = 64
 )
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -56,6 +66,13 @@ type Snapshot struct {
 	CollectionID     string    `json:"collection_id"`
 	CollectedAt      time.Time `json:"collected_at"`
 	CollectorVersion string    `json:"collector_version"`
+	// SecurityMetadata is the Phase 7 capability marker: true
+	// only when the collector extracted per-pod security
+	// metadata for every pod (see Pod.Security). The security
+	// engine evaluates only marker-carrying snapshots; its
+	// absence means "insufficient data", never "secure".
+	// Additive within schema version 1, like ServerVersion.
+	SecurityMetadata bool `json:"security_metadata,omitempty"`
 	// ServerVersion is the kube-apiserver gitVersion reported by
 	// the cluster's /version endpoint (empty when the collector
 	// could not read it; upgrade readiness is then not assessed
@@ -83,6 +100,50 @@ type Pod struct {
 	Phase     string `json:"phase"`
 	Ready     bool   `json:"ready"`
 	Reason    string `json:"reason,omitempty"`
+	// ServiceAccount is the pod spec's serviceAccountName
+	// (metadata only; empty when the API does not report it).
+	ServiceAccount string `json:"service_account,omitempty"`
+	// Security carries pod/container security metadata for the
+	// Phase 7 checks. Nil means this collector did not extract
+	// it (the snapshot then must not set SecurityMetadata).
+	Security *PodSecurity `json:"security,omitempty"`
+}
+
+// PodSecurity is the non-sensitive pod-level security posture:
+// host namespace requests, service-account token automount, and
+// the pod-level securityContext identity fields. Pointer fields
+// preserve the Kubernetes API's unset semantics (nil = not set).
+type PodSecurity struct {
+	HostNetwork      bool                   `json:"host_network"`
+	HostPID          bool                   `json:"host_pid"`
+	HostIPC          bool                   `json:"host_ipc"`
+	AutomountSAToken *bool                  `json:"automount_sa_token,omitempty"`
+	RunAsUser        *int64                 `json:"run_as_user,omitempty"`
+	RunAsGroup       *int64                 `json:"run_as_group,omitempty"`
+	RunAsNonRoot     *bool                  `json:"run_as_non_root,omitempty"`
+	Containers       []PodContainerSecurity `json:"containers"`
+}
+
+// PodContainerSecurity is one regular pod container's security
+// posture (init/ephemeral containers are not collected in v1).
+// Only named securityContext fields, capability names, probe
+// presence and resource presence are decoded from the API;
+// args, commands, env values and volumes are never read.
+type PodContainerSecurity struct {
+	Name                     string   `json:"name"`
+	Image                    string   `json:"image"`
+	Privileged               *bool    `json:"privileged,omitempty"`
+	RunAsUser                *int64   `json:"run_as_user,omitempty"`
+	RunAsGroup               *int64   `json:"run_as_group,omitempty"`
+	RunAsNonRoot             *bool    `json:"run_as_non_root,omitempty"`
+	AllowPrivilegeEscalation *bool    `json:"allow_privilege_escalation,omitempty"`
+	ReadOnlyRootFilesystem   *bool    `json:"read_only_root_filesystem,omitempty"`
+	CapabilitiesAdd          []string `json:"capabilities_add,omitempty"`
+	HasReadinessProbe        bool     `json:"has_readiness_probe"`
+	HasLivenessProbe         bool     `json:"has_liveness_probe"`
+	HasStartupProbe          bool     `json:"has_startup_probe"`
+	HasRequests              bool     `json:"has_requests"`
+	HasLimits                bool     `json:"has_limits"`
 }
 
 type Deployment struct {
@@ -152,8 +213,25 @@ func (s Snapshot) Validate() error {
 	}
 	for _, pod := range s.Pods {
 		if !validText(pod.Namespace, 253) || !validText(pod.Name, 253) ||
-			!validOptionalText(pod.Phase, 32) || !validOptionalText(pod.Reason, 128) {
+			!validOptionalText(pod.Phase, 32) || !validOptionalText(pod.Reason, 128) ||
+			!validOptionalText(pod.ServiceAccount, 253) {
 			return errors.New("invalid pod data")
+		}
+		// The capability marker and the per-pod payload must
+		// agree: a marker-carrying snapshot documents every
+		// pod (unevaluable pods are a contract violation, not
+		// a silent skip), and security metadata without the
+		// marker is ambiguous and rejected.
+		if s.SecurityMetadata && pod.Security == nil {
+			return errors.New("missing pod security metadata")
+		}
+		if !s.SecurityMetadata && pod.Security != nil {
+			return errors.New("pod security metadata without capability marker")
+		}
+		if pod.Security != nil {
+			if err := pod.Security.validate(); err != nil {
+				return err
+			}
 		}
 	}
 	for _, deployment := range s.Deployments {
@@ -202,6 +280,45 @@ func (s Snapshot) Validate() error {
 			!validOptionalText(event.Reason, 128) || !validText(event.Type, 32) ||
 			event.Count < 0 || len(event.Message) > MaxEventMessage {
 			return errors.New("invalid event data")
+		}
+	}
+	return nil
+}
+
+func (ps *PodSecurity) validate() error {
+	if len(ps.Containers) > MaxPodSecurityContainers {
+		return errors.New("invalid pod security containers")
+	}
+	if (ps.RunAsUser != nil && *ps.RunAsUser < 0) ||
+		(ps.RunAsGroup != nil && *ps.RunAsGroup < 0) {
+		return errors.New("invalid pod run-as identity")
+	}
+	names := make(map[string]bool, len(ps.Containers))
+	for _, container := range ps.Containers {
+		if !validText(container.Name, 63) || !validText(container.Image, MaxImageLength) {
+			return errors.New("invalid pod security container")
+		}
+		if names[container.Name] {
+			return errors.New("duplicate pod security container")
+		}
+		names[container.Name] = true
+		if (container.RunAsUser != nil && *container.RunAsUser < 0) ||
+			(container.RunAsGroup != nil && *container.RunAsGroup < 0) {
+			return errors.New("invalid container run-as identity")
+		}
+		if len(container.CapabilitiesAdd) > MaxCapabilitiesPerContainer {
+			return errors.New("invalid container capabilities")
+		}
+		seen := make(map[string]bool, len(container.CapabilitiesAdd))
+		for _, capability := range container.CapabilitiesAdd {
+			if !validText(capability, 32) {
+				return errors.New("invalid container capabilities")
+			}
+			key := strings.ToUpper(capability)
+			if seen[key] {
+				return errors.New("duplicate container capability")
+			}
+			seen[key] = true
 		}
 	}
 	return nil

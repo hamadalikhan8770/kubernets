@@ -166,3 +166,78 @@ func validSnapshot(t *testing.T) Snapshot {
 		Events:           []Event{},
 	}
 }
+
+func TestSnapshotValidationCoversPodSecuritySurface(t *testing.T) {
+	boolp := func(v bool) *bool { return &v }
+	intp := func(v int64) *int64 { return &v }
+	withSecurity := func() Snapshot {
+		snapshot := validSnapshot(t)
+		snapshot.SecurityMetadata = true
+		snapshot.Pods = []Pod{{
+			Namespace: "default", Name: "api-0", Phase: "Running", Ready: true,
+			Security: &PodSecurity{
+				AutomountSAToken: boolp(false),
+				Containers: []PodContainerSecurity{{
+					Name: "main", Image: "registry.example/api:v1",
+					Privileged: boolp(false), RunAsUser: intp(10001),
+					CapabilitiesAdd: []string{"NET_BIND_SERVICE"},
+				}},
+			},
+		}}
+		return snapshot
+	}
+
+	t.Run("complete security metadata validates", func(t *testing.T) {
+		if err := withSecurity().Validate(); err != nil {
+			t.Fatalf("valid security snapshot rejected: %v", err)
+		}
+	})
+	t.Run("marker without per-pod metadata is rejected", func(t *testing.T) {
+		snapshot := withSecurity()
+		snapshot.Pods[0].Security = nil
+		if err := snapshot.Validate(); err == nil {
+			t.Fatal("snapshot with capability marker but no pod security accepted")
+		}
+	})
+	t.Run("security metadata without marker is rejected", func(t *testing.T) {
+		snapshot := withSecurity()
+		snapshot.SecurityMetadata = false
+		if err := snapshot.Validate(); err == nil {
+			t.Fatal("ambiguous security metadata accepted")
+		}
+	})
+	t.Run("duplicate security containers are rejected", func(t *testing.T) {
+		snapshot := withSecurity()
+		snapshot.Pods[0].Security.Containers = append(
+			snapshot.Pods[0].Security.Containers,
+			snapshot.Pods[0].Security.Containers[0])
+		if err := snapshot.Validate(); err == nil {
+			t.Fatal("duplicate container names accepted")
+		}
+	})
+	t.Run("negative run-as identity is rejected", func(t *testing.T) {
+		snapshot := withSecurity()
+		snapshot.Pods[0].Security.Containers[0].RunAsUser = intp(-1)
+		if err := snapshot.Validate(); err == nil {
+			t.Fatal("negative runAsUser accepted")
+		}
+	})
+	t.Run("duplicate capabilities are rejected case-insensitively", func(t *testing.T) {
+		snapshot := withSecurity()
+		snapshot.Pods[0].Security.Containers[0].CapabilitiesAdd = []string{"SYS_ADMIN", "sys_admin"}
+		if err := snapshot.Validate(); err == nil {
+			t.Fatal("duplicate capabilities accepted")
+		}
+	})
+	t.Run("oversized capability list is rejected", func(t *testing.T) {
+		snapshot := withSecurity()
+		caps := make([]string, MaxCapabilitiesPerContainer+1)
+		for i := range caps {
+			caps[i] = fmt.Sprintf("CAP%d", i)
+		}
+		snapshot.Pods[0].Security.Containers[0].CapabilitiesAdd = caps
+		if err := snapshot.Validate(); err == nil {
+			t.Fatal("oversized capability list accepted")
+		}
+	})
+}

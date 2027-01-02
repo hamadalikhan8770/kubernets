@@ -368,3 +368,137 @@ func TestTLSRequiresTrustedClusterCA(t *testing.T) {
 		t.Fatalf("server received %d verified requests, want 1", requests)
 	}
 }
+
+// Phase 7: pod security extraction decodes only the named
+// non-sensitive spec fields. Env values present in the same
+// API response must never reach the snapshot.
+func TestCollectExtractsPodSecurityMetadataWithoutSecretValues(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/version":
+			_ = json.NewEncoder(w).Encode(map[string]any{"gitVersion": "v1.37.4"})
+		case "/api/v1/nodes":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{
+				map[string]any{"metadata": map[string]any{"name": "node-1"},
+					"status": map[string]any{"conditions": []any{
+						map[string]any{"type": "Ready", "status": "True"}}}},
+			}})
+		case "/api/v1/namespaces":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{
+				{"metadata": map[string]any{"name": "default"}},
+			}})
+		case "/api/v1/namespaces/default/pods":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{
+				map[string]any{
+					"metadata": map[string]any{"name": "pod-1"},
+					"spec": map[string]any{
+						"serviceAccountName":         "api-sa",
+						"automountServiceAccountToken": false,
+						"hostNetwork":                  true,
+						"securityContext": map[string]any{
+							"runAsNonRoot": true,
+							"runAsUser":    1000,
+						},
+						"containers": []any{
+							map[string]any{
+								"name":  "main",
+								"image": "registry.example/api:v1",
+								"securityContext": map[string]any{
+									"privileged":                 true,
+									"runAsUser":                  0,
+									"allowPrivilegeEscalation":   false,
+									"readOnlyRootFilesystem":     true,
+									"capabilities":               map[string]any{"add": []any{"SYS_ADMIN"}},
+								},
+								"readinessProbe": map[string]any{"httpGet": map[string]any{"path": "/readyz"}},
+								"resources":      map[string]any{"requests": map[string]any{"cpu": "100m"}},
+								"env": []any{
+									map[string]any{"name": "PASSWORD", "value": "do-not-collect-this-value"},
+								},
+							},
+						},
+						// Init containers are outside the v1 surface.
+						"initContainers": []any{
+							map[string]any{"name": "init", "image": "registry.example/init:t0",
+								"securityContext": map[string]any{"privileged": true}},
+						},
+					},
+					"status": map[string]any{"phase": "Running", "conditions": []any{
+						map[string]any{"type": "Ready", "status": "True"}}},
+				},
+			}})
+		case "/api/v1/namespaces/default/deployments":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+		case "/api/v1/namespaces/default/events":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := New(Config{APIURL: server.URL, BearerToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := client.Collect(context.Background(), "test-version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snapshot.SecurityMetadata {
+		t.Fatal("capability marker not set on collected snapshot")
+	}
+	if len(snapshot.Pods) != 1 {
+		t.Fatalf("pods = %d, want 1", len(snapshot.Pods))
+	}
+	pod := snapshot.Pods[0]
+	if pod.ServiceAccount != "api-sa" {
+		t.Fatalf("service account = %q, want api-sa", pod.ServiceAccount)
+	}
+	if pod.Security == nil {
+		t.Fatal("pod security metadata missing")
+	}
+	sec := pod.Security
+	if !sec.HostNetwork || sec.HostPID || sec.HostIPC {
+		t.Fatalf("host namespace flags = %+v", sec)
+	}
+	if sec.AutomountSAToken == nil || *sec.AutomountSAToken {
+		t.Fatalf("automount_sa_token = %v, want explicit false", sec.AutomountSAToken)
+	}
+	if sec.RunAsUser == nil || *sec.RunAsUser != 1000 {
+		t.Fatalf("pod runAsUser = %v, want 1000", sec.RunAsUser)
+	}
+	if sec.RunAsNonRoot == nil || !*sec.RunAsNonRoot {
+		t.Fatalf("pod runAsNonRoot = %v, want true", sec.RunAsNonRoot)
+	}
+	if len(sec.Containers) != 1 {
+		t.Fatalf("security containers = %d, want 1 (init containers excluded)", len(sec.Containers))
+	}
+	container := sec.Containers[0]
+	if container.Privileged == nil || !*container.Privileged {
+		t.Errorf("privileged = %v, want true", container.Privileged)
+	}
+	if container.RunAsUser == nil || *container.RunAsUser != 0 {
+		t.Errorf("container runAsUser = %v, want 0", container.RunAsUser)
+	}
+	if !container.HasReadinessProbe || container.HasLivenessProbe || container.HasStartupProbe {
+		t.Errorf("probe presence = readiness %v liveness %v startup %v",
+			container.HasReadinessProbe, container.HasLivenessProbe, container.HasStartupProbe)
+	}
+	if !container.HasRequests || container.HasLimits {
+		t.Errorf("resource presence = requests %v limits %v", container.HasRequests, container.HasLimits)
+	}
+	if len(container.CapabilitiesAdd) != 1 || container.CapabilitiesAdd[0] != "SYS_ADMIN" {
+		t.Errorf("capabilities_add = %v, want [SYS_ADMIN]", container.CapabilitiesAdd)
+	}
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "do-not-collect-this-value") {
+		t.Fatal("env value leaked into snapshot")
+	}
+	if err := snapshot.Validate(); err != nil {
+		t.Fatalf("collected snapshot fails contract validation: %v", err)
+	}
+}

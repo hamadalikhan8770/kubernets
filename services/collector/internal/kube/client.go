@@ -137,6 +137,7 @@ func (c *Client) Collect(ctx context.Context, collectorVersion string) (Snapshot
 		CollectionID:     collectionID,
 		CollectedAt:      time.Now().UTC(),
 		CollectorVersion: collectorVersion,
+		SecurityMetadata: true,
 		Nodes:            []Node{},
 		Pods:             []Pod{},
 		Deployments:      []Deployment{},
@@ -221,6 +222,7 @@ func (c *Client) Collect(ctx context.Context, collectorVersion string) (Snapshot
 				Metadata struct {
 					Name string `json:"name"`
 				} `json:"metadata"`
+				Spec kubePodSpec `json:"spec"`
 				Status struct {
 					Phase      string `json:"phase"`
 					Reason     string `json:"reason"`
@@ -245,12 +247,15 @@ func (c *Client) Collect(ctx context.Context, collectorVersion string) (Snapshot
 					break
 				}
 			}
+			serviceAccount, security := podSecurity(item.Spec)
 			snapshot.Pods = append(snapshot.Pods, Pod{
-				Namespace: name,
-				Name:      item.Metadata.Name,
-				Phase:     item.Status.Phase,
-				Ready:     ready,
-				Reason:    item.Status.Reason,
+				Namespace:      name,
+				Name:           item.Metadata.Name,
+				Phase:          item.Status.Phase,
+				Ready:          ready,
+				Reason:         item.Status.Reason,
+				ServiceAccount: serviceAccount,
+				Security:       security,
 			})
 		}
 

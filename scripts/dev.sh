@@ -229,6 +229,10 @@ if [ "$SKIP_MIGRATIONS" -eq 0 ] && [ "$PG_READY" -eq 1 ]; then
       if [ "$UPGRADE_SCHEMA" = "yes" ] && [ -f db/migrations/000012_upgrade_readiness.up.sql ]; then
         psql_admin "INSERT INTO public.local_dev_schema_migrations (version) VALUES ('000012_upgrade_readiness') ON CONFLICT (version) DO NOTHING;" >/dev/null
       fi
+      SECURITY_SCHEMA="$(psql_admin "SELECT CASE WHEN (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'security_findings' AND column_name IN ('finding_key', 'check_id', 'resource_kind', 'resource_namespace', 'resource_name', 'status', 'last_seen_at', 'reopen_count')) = 8 THEN 'yes' ELSE 'no' END;")"
+      if [ "$SECURITY_SCHEMA" = "yes" ] && [ -f db/migrations/000013_security_findings_lifecycle.up.sql ]; then
+        psql_admin "INSERT INTO public.local_dev_schema_migrations (version) VALUES ('000013_security_findings_lifecycle') ON CONFLICT (version) DO NOTHING;" >/dev/null
+      fi
     fi
     APPLIED=0; SKIPPED=0
     for f in $(ls db/migrations/*.up.sql | sort); do

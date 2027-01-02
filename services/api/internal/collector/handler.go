@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/drift"
+	"github.com/hamadalikhan8770/kubernets/services/api/internal/security"
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/tenanttx"
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/upgrade"
 	"github.com/hamadalikhan8770/kubernets/services/collector/contract"
@@ -159,9 +160,17 @@ func (h *Handler) Ingest(w http.ResponseWriter, r *http.Request) {
 				// candidate, in the same transaction. Snapshots
 				// without a server version are skipped by the
 				// evaluator.
-				_, _, _, err := upgrade.EvaluateSnapshot(r.Context(), tx, scope.ProviderID,
+				_, _, _, err = upgrade.EvaluateSnapshot(r.Context(), tx, scope.ProviderID,
 					scope.CustomerID, scope.ClusterID, snapshot)
-				return err
+				if err != nil {
+					return err
+				}
+				// Security & reliability checks (Phase 7) run
+				// only for snapshots whose collector reported
+				// pod security metadata; the evaluator skips
+				// incapable snapshots without side effects.
+				return security.EvaluateSnapshot(r.Context(), tx, scope.ProviderID,
+					scope.CustomerID, scope.ClusterID, snapshot)
 			}
 
 			var same bool

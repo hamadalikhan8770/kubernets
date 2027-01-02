@@ -48,13 +48,20 @@ type Upgrade struct {
 }
 
 type Finding struct {
-	ID         string          `json:"id"`
-	Category   string          `json:"category"`
-	Severity   string          `json:"severity"`
-	Title      string          `json:"title"`
-	Details    json.RawMessage `json:"details"`
-	DetectedAt time.Time       `json:"detected_at"`
-	ResolvedAt *time.Time      `json:"resolved_at"`
+	ID                string          `json:"id"`
+	CheckID           string          `json:"check_id"`
+	Category          string          `json:"category"`
+	Severity          string          `json:"severity"`
+	Title             string          `json:"title"`
+	ResourceKind      string          `json:"resource_kind"`
+	ResourceNamespace string          `json:"resource_namespace"`
+	ResourceName      string          `json:"resource_name"`
+	Details           json.RawMessage `json:"details"`
+	Status            string          `json:"status"`
+	DetectedAt        time.Time       `json:"detected_at"`
+	LastSeenAt        time.Time       `json:"last_seen_at"`
+	ResolvedAt        *time.Time      `json:"resolved_at"`
+	ReopenCount       int             `json:"reopen_count"`
 }
 
 type Remediation struct {
@@ -161,7 +168,9 @@ func UpgradeHandler(db *sql.DB) http.Handler {
 
 func SecurityHandler(db *sql.DB) http.Handler {
 	return listHandler(db, "security",
-		`SELECT id::text, category, severity, title, details, detected_at, resolved_at
+		`SELECT id::text, check_id, category, severity, title, resource_kind,
+		        resource_namespace, resource_name, details, status, detected_at,
+		        last_seen_at, resolved_at, reopen_count
 		   FROM security_findings
 		  WHERE cluster_id = $1
 		  ORDER BY detected_at DESC, id`, func(rows *sql.Rows) (any, error) {
@@ -170,8 +179,11 @@ func SecurityHandler(db *sql.DB) http.Handler {
 				var item Finding
 				var details []byte
 				var resolved sql.NullTime
-				if err := rows.Scan(&item.ID, &item.Category, &item.Severity, &item.Title,
-					&details, &item.DetectedAt, &resolved); err != nil {
+				if err := rows.Scan(&item.ID, &item.CheckID, &item.Category,
+					&item.Severity, &item.Title, &item.ResourceKind,
+					&item.ResourceNamespace, &item.ResourceName, &details,
+					&item.Status, &item.DetectedAt, &item.LastSeenAt,
+					&resolved, &item.ReopenCount); err != nil {
 					return nil, err
 				}
 				item.Details = details

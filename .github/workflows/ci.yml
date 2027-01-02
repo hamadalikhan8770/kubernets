@@ -249,10 +249,12 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f db/migrations/000010_collector_persistence.up.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000011_configuration_drift.up.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000012_upgrade_readiness.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000013_security_findings_lifecycle.up.sql
       - name: Run tenant-isolation integration test
         run: psql -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
       - name: Roll back and re-apply cleanly
         run: |
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000013_security_findings_lifecycle.down.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000012_upgrade_readiness.down.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000011_configuration_drift.down.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000010_collector_persistence.down.sql
@@ -277,6 +279,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f db/migrations/000010_collector_persistence.up.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000011_configuration_drift.up.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000012_upgrade_readiness.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000013_security_findings_lifecycle.up.sql
           psql -v ON_ERROR_STOP=1 -f db/tests/tenant_isolation.sql
 
   go-integration:
@@ -319,10 +322,11 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f db/migrations/000010_collector_persistence.up.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000011_configuration_drift.up.sql
           psql -v ON_ERROR_STOP=1 -f db/migrations/000012_upgrade_readiness.up.sql
+          psql -v ON_ERROR_STOP=1 -f db/migrations/000013_security_findings_lifecycle.up.sql
       - name: Vet integration tests
         run: |
           set +e
-          go vet -tags=integration ./services/api/internal/tenanttx/... ./services/api/internal/clusters/... > /tmp/vet.log 2>&1
+          go vet -tags=integration ./services/api/internal/tenanttx/... ./services/api/internal/clusters/... ./services/api/internal/security/... > /tmp/vet.log 2>&1
           code=$?
           cat /tmp/vet.log
           grep -E '\.go:[0-9]+:' /tmp/vet.log | while IFS= read -r line; do echo "::error::$line"; done
@@ -332,7 +336,7 @@ jobs:
           TENANTTX_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/kubeservice_test?sslmode=disable
         run: |
           set +e
-          go test -race -p 1 -tags=integration -count=1 -v ./services/api/internal/tenanttx/... ./services/api/internal/clusters/... > /tmp/integration-test.log 2>&1
+          go test -race -p 1 -tags=integration -count=1 -v ./services/api/internal/tenanttx/... ./services/api/internal/clusters/... ./services/api/internal/security/... > /tmp/integration-test.log 2>&1
           code=$?
           cat /tmp/integration-test.log
           grep -E '_test\.go:[0-9]+:' /tmp/integration-test.log | while IFS= read -r line; do echo "::error::$line"; done
