@@ -1,0 +1,143 @@
+# Phase 3 — Professional Dashboard Completion: Execution Specification
+
+Status: AUDIT COMPLETE; IMPLEMENTATION IN THIS PR (frontend only, plus tests/docs)
+Baseline: `origin/main` at `88b243e` (includes PR #56 Phase 4 live verification
+and PR #57 Windows live-verification fix)
+Scope: transform the minimal login + cluster-list frontend into a professional
+Kubernetes SaaS dashboard shell and screens backed exclusively by existing,
+authenticated, tenant-scoped APIs. No backend behavior changes except where
+this document says so explicitly (none planned).
+
+## 1. Audit findings (implemented vs missing)
+
+### Frontend today
+
+- `app/app/page.tsx`: client home page — identity + cluster list only, no
+  metrics, no search/filter, no shell/navigation beyond a topbar.
+- `app/app/clusters/[id]/page.tsx`: functional but raw — health summary is a
+  JSON `<pre>` dump; drift baselines, upgrade assessments, security and
+  remediation render as undifferentiated lists. Baseline creation from the
+  latest snapshot and manual upgrade evaluation already work and must be
+  preserved.
+- `app/app/layout.tsx` + `globals.css`: minimal styling (82 lines), no
+  sidebar, no design tokens, no responsive navigation, no skeleton loaders.
+- `app/lib/dashboard-api.ts`: independent identity/clusters error
+  classification (PR #55) — preserved and reused.
+- Auth/BFF: OIDC PKCE route handlers, HttpOnly access-token cookie, strict
+  BFF allowlist (`app/app/api/backend/[...path]/route.ts`) — preserved
+  unchanged. No fake login, no client-side privileged tokens.
+
+### Backend endpoints actually available (all JWT + RBAC + tenanttx/RLS)
+
+| Endpoint | Returns | Notes |
+|---|---|---|
+| `GET /api/v1/me` | subject, provider_id, customer_id, role | identity + role gating |
+| `GET /api/v1/clusters` | id, provider_id, customer_id, name, kube_version, region, status | **no `updated_at`** — "last updated/collection" must come from per-cluster health |
+| `GET /api/v1/clusters/{id}/health` | status, collected_at, has_snapshot, stale, schema_version, collector_version, summary (full snapshot) | summary: server_version, nodes, pods, deployments, events |
+| `GET .../drift` | findings: kind/ns/name, severity, message, expected, observed, status, detected/last_seen, reopen_count, remediated_at | Phase 5 |
+| `GET/POST .../drift-baselines` | current baseline / created revision | POST: provider_admin, from snapshot deployments |
+| `GET .../upgrade` | assessments: current/target, status, findings, blockers, evidence (kubelet minors, unverified prerequisites, limitations), dataset_version, evaluated_at, snapshot times, stale | Phase 6 |
+| `POST .../upgrade/evaluations` | created assessment (`{target_version}` optional) | provider_admin |
+| `GET .../security` | stored findings rows | **No engine populates this table yet** (no `INSERT` exists in production code). Phase 7 planned. |
+| `GET .../remediation` | stored remediation items | **No engine populates this table yet.** Phase 8 planned. |
+| `POST/DELETE .../collector-credentials` | digest-only machine credentials | provider_admin; BFF forwarding exists |
+
+### Missing backend functionality (documented, not faked)
+
+- **Cluster registration:** there is no `POST /api/v1/clusters`, and no
+  customers-list endpoint (a registration form for a provider-wide admin
+  would need a customer picker). Registration design recorded for follow-up:
+  `provider.administer` permission; body `{customer_id (UUID, must belong to
+  caller's provider — FK + RLS enforce), name, kube_version?, region?}`;
+  server-derived provider/customer scope; status forced to `enrolling`;
+  strict JSON decoding + length validation; unique
+  `(provider_id, customer_id, name)` → 409; audit event `cluster.created`;
+  BFF allowlist addition; PostgreSQL integration tests (create/list
+  visibility per role, cross-tenant rejection, duplicate 409, invalid body
+  400). **Decision for this milestone:** do not implement it partially.
+  The UI shows an honest "planned" registration notice instead of a fake
+  button; clusters today arrive via provisioning + collector credential
+  issuance (records inserted by operators/seed, then a collector credential).
+- **Historical data:** only the latest snapshot per cluster is exposed; there
+  is no time-series endpoint, so this milestone ships **no trend charts**.
+  Version distribution is a current-state count derived from the cluster
+  list, which is real data.
+- **Tenant-wide module aggregates:** drift/upgrade/security/remediation are
+  per-cluster endpoints. Index pages therefore fetch per-cluster data for
+  the tenant's clusters (bounded by the tenant's own cluster count) and say
+  so; they never invent cross-cluster totals beyond what those responses sum to.
+
+## 2. Design and information architecture
+
+- App shell (client component): dark navy sidebar (brand, nav, collapse to
+  icon rail on desktop, off-canvas drawer + hamburger on mobile), sticky
+  professional topbar (section title, account menu with subject/role and
+  sign-out), light workspace, consistent cards/tables/badges/skeletons/
+  empty and error states. System font stack; no new dependencies.
+- Routes:
+  - `/` Overview — metric cards derived from clusters + per-cluster health
+    (total / healthy / degraded / unknown-unavailable), latest collection,
+    Kubernetes versions present, cluster inventory, real Warning events from
+    latest snapshots (only if present). Intentional empty state at zero
+    clusters.
+  - `/clusters` — search + status filter over real data; name, status,
+    Kubernetes version, region, last collection (health `collected_at`);
+    detail navigation; planned-registration notice (no fake success path).
+  - `/clusters/[id]` — tabbed workspace: Overview (health/freshness,
+    collector status, nodes/pods/deployments/events tables from the actual
+    snapshot), Drift (baseline revision + creation from snapshot, field-level
+    expected/observed comparison, severity + resolution status), Upgrade
+    (current → candidate, ready/warning/blocked/unknown, findings, kubelet
+    skew, unverified prerequisites, stale flag, history, manual evaluation
+    for provider_admin), Security, Remediation (stored rows if any; planned
+    engine clearly labelled).
+  - `/drift`, `/upgrade`, `/security`, `/remediation` — sidebar destinations:
+    cluster picker + that module's real per-cluster data with a link into the
+    cluster workspace tab. Security/remediation carry visible "planned"
+    badges and copy.
+- Derivations live in `app/lib/dashboard-metrics.ts` (pure functions over API
+  response shapes) with unit tests in `app/scripts/test-dashboard-api.mjs`.
+  Nothing is displayed that cannot be derived from a response; unknown
+  snapshot → "unknown", never healthy; stale data is labelled stale.
+- Accessibility: semantic landmarks/nav, labelled controls, visible focus,
+  skeleton text alternatives (`aria-busy`/status roles), sufficient contrast
+  on the navy/light palette, no horizontal overflow (table wrappers scroll).
+
+## 3. Security invariants (unchanged)
+
+OIDC PKCE + state/nonce validation, HttpOnly cookie, server-side BFF with the
+existing strict allowlist, tenant isolation, RBAC (`provider_admin` gates
+baseline creation and manual evaluation exactly as the API enforces),
+PostgreSQL RLS. ADR-0001 production IdP decision untouched. No new endpoints,
+no auth changes, no dependency additions.
+
+## 4. Testing plan
+
+- `npm run typecheck`, production `next build`, `npm run test:auth`
+  (mock-IdP OIDC/BFF flow incl. credential forwarding), extended
+  `npm run test:dashboard` (metrics derivations: empty tenant, mixed
+  statuses, warnings extraction, version counts, no-snapshot honesty).
+- CI full suite on the PR (incl. Go/PostgreSQL/Keycloak/Phase 4 jobs — the
+  Phase 4 harness also renders this dashboard's data path).
+- Rendered-page smoke checks against the production build (login page,
+  unauthenticated dashboard states); responsive breakpoints reviewed via CSS.
+  Honest limit: no real-browser automation exists in this sandbox and no
+  Docker/Keycloak/PostgreSQL is available here, so signed-in browser
+  rendering is evidenced by the mock-IdP flow test + HTTP-level checks, not
+  claimed as a manual browser pass. Owner-machine browser sign-in remains
+  the final manual check (as with PR #55).
+- Independent self-review of the final diff before opening the PR.
+
+## 5. Acceptance checklist
+
+- [ ] Shell: sidebar (collapsible, mobile drawer), topbar, account menu,
+      planned badges for security/remediation.
+- [ ] Overview metrics derive only from real responses; intentional empty state.
+- [ ] Clusters: search/filter/version/region/last-collection; honest
+      registration notice (no fake create).
+- [ ] Cluster detail tabs with structured nodes/pods/deployments/events,
+      drift comparison, upgrade evidence/history/evaluation, collector status.
+- [ ] Security/remediation presented as planned engines over real stored rows.
+- [ ] Loading/error/empty states everywhere; responsive; keyboard-focus visible.
+- [ ] Tests above pass; docs updated (`PROJECT_STATE`, master plan, this file).
+- [ ] No production deployment, no IdP decision, no Phase 7/8 engine work.
