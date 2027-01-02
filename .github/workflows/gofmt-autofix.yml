@@ -1,0 +1,34 @@
+# TEMPORARY (Phase 7): runs gofmt -w on tracked Go files and
+# pushes the result back to this branch. Deleted immediately
+# after use; it never runs on main (branch-scoped trigger).
+name: gofmt autofix (temporary)
+on:
+  push:
+    branches: [arena/1f56009f-kubernets]
+    paths: [".github/workflows/gofmt-autofix.yml"]
+permissions:
+  contents: write
+jobs:
+  format:
+    name: gofmt autofix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: arena/1f56009f-kubernets
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - name: Apply gofmt to tracked Go files and push back
+        run: |
+          files=$(git ls-files '*.go')
+          gofmt -w $files
+          if git diff --quiet; then
+            echo "already formatted"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "TEMPORARY gofmt autofix (Phase 7) [skip ci]"
+          git push

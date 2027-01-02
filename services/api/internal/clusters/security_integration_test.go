@@ -167,7 +167,7 @@ func TestIntegrationSecurityFindingsLifecycle(t *testing.T) {
 		return nil
 	}
 
-	base := time.Now().UTC().Add(-12 * time.Minute)
+	base := time.Now().UTC().Add(-12 * time.Minute).Truncate(time.Microsecond)
 
 	t.Run("capable snapshot creates findings only for the unrestricted pod", func(t *testing.T) {
 		ingest(secSnapshot(t, base, true, secPod("bad-0", false), secPod("good-0", true)))
@@ -216,8 +216,8 @@ func TestIntegrationSecurityFindingsLifecycle(t *testing.T) {
 		if finding.Status != "resolved" || finding.ResolvedAt == nil {
 			t.Fatalf("finding after fix = status %q resolved_at %v, want resolved with timestamp", finding.Status, finding.ResolvedAt)
 		}
-		if !finding.ResolvedAt.Equal(base.Add(2*time.Minute).Truncate(time.Microsecond)) {
-			t.Fatalf("resolved_at = %v, want snapshot collection time %v", finding.ResolvedAt, base.Add(2*time.Minute).Truncate(time.Microsecond))
+		if !finding.ResolvedAt.Equal(base.Add(2 * time.Minute)) {
+			t.Fatalf("resolved_at = %v, want snapshot collection time %v", finding.ResolvedAt, base.Add(2 * time.Minute))
 		}
 	})
 
@@ -231,8 +231,8 @@ func TestIntegrationSecurityFindingsLifecycle(t *testing.T) {
 		if finding.Status != "open" || finding.ReopenCount != 1 {
 			t.Fatalf("reopened finding = status %q reopen_count %d, want open/1", finding.Status, finding.ReopenCount)
 		}
-		if !finding.DetectedAt.Equal(base.Truncate(time.Microsecond)) {
-			t.Fatalf("detected_at = %v, want original %v", finding.DetectedAt, base.Truncate(time.Microsecond))
+		if !finding.DetectedAt.Equal(base) {
+			t.Fatalf("detected_at = %v, want original %v", finding.DetectedAt, base)
 		}
 	})
 
