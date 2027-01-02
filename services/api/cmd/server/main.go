@@ -28,6 +28,8 @@ import (
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/drift"
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/health"
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/modules"
+	"github.com/hamadalikhan8770/kubernets/services/api/internal/remediation"
+	"github.com/hamadalikhan8770/kubernets/services/api/internal/reports"
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/upgrade"
 )
 
@@ -47,6 +49,14 @@ func main() {
 		log.Printf("kubeservice-api listening on :%s (OIDC bearer auth enabled; database not configured; database routes fail closed)", port)
 	default:
 		log.Printf("kubeservice-api listening on :%s (OIDC bearer auth and database pool enabled)", port)
+	}
+	// Phase 8 report scheduler: env-gated poller (default off).
+	// Runs due schedules through the same tenanttx generation
+	// path as on-demand reports; idempotent and recoverable.
+	if os.Getenv("REPORT_SCHEDULER_ENABLED") == "true" && db != nil {
+		svc := reports.NewService(db)
+		go reports.StartScheduler(context.Background(), svc)
+		log.Println("reports: scheduler enabled")
 	}
 	log.Fatal(http.ListenAndServe(":"+port, newHandler(verifier, db)))
 }
@@ -138,7 +148,41 @@ func newHandler(verifier *auth.Verifier, db *sql.DB) http.Handler {
 	protected.Handle("POST /api/v1/clusters/{id}/upgrade/evaluations",
 		authz.Require(authz.PermissionProviderAdminister)(upgrade.CreateEvaluationHandler(db)))
 	protected.Handle("GET /api/v1/clusters/{id}/security", authz.Require(authz.PermissionReportsRead)(modules.SecurityHandler(db)))
-	protected.Handle("GET /api/v1/clusters/{id}/remediation", authz.Require(authz.PermissionReportsRead)(modules.RemediationHandler(db)))
+	protected.Handle("GET /api/v1/clusters/{id}/remediation", authz.Require(authz.PermissionReportsRead)(remediation.ListHandler(db)))
+	// Phase 8 (Module 5): customer reports + remediation tracking.
+	// Reads require reports.read; every write accepts data.write
+	// (operator) or provider.administer (admin) via RequireAny —
+	// customer_viewer holds neither and stays read-only, with the
+	// SELECT-only kubeservice_viewer database role as backstop.
+	reportSvc := reports.NewService(db)
+	protected.Handle("POST /api/v1/clusters/{id}/reports",
+		authz.RequireAny(authz.PermissionDataWrite, authz.PermissionProviderAdminister)(reports.CreateHandler(reportSvc)))
+	protected.Handle("GET /api/v1/clusters/{id}/reports",
+		authz.Require(authz.PermissionReportsRead)(reports.ListHandler(reportSvc)))
+	protected.Handle("GET /api/v1/clusters/{id}/reports/{reportId}",
+		authz.Require(authz.PermissionReportsRead)(reports.DetailHandler(reportSvc)))
+	protected.Handle("GET /api/v1/clusters/{id}/reports/{reportId}/export",
+		authz.Require(authz.PermissionReportsRead)(reports.ExportHandler(reportSvc)))
+	protected.Handle("POST /api/v1/clusters/{id}/report-schedules",
+		authz.RequireAny(authz.PermissionDataWrite, authz.PermissionProviderAdminister)(reports.CreateScheduleHandler(reportSvc)))
+	protected.Handle("GET /api/v1/clusters/{id}/report-schedules",
+		authz.Require(authz.PermissionReportsRead)(reports.ListSchedulesHandler(reportSvc)))
+	protected.Handle("POST /api/v1/clusters/{id}/report-schedules/{scheduleId}/disable",
+		authz.RequireAny(authz.PermissionDataWrite, authz.PermissionProviderAdminister)(reports.DisableScheduleHandler(reportSvc)))
+	protected.Handle("POST /api/v1/clusters/{id}/remediation",
+		authz.RequireAny(authz.PermissionDataWrite, authz.PermissionProviderAdminister)(remediation.CreateHandler(db)))
+	protected.Handle("GET /api/v1/clusters/{id}/remediation/{itemId}",
+		authz.Require(authz.PermissionReportsRead)(remediation.DetailHandler(db)))
+	protected.Handle("GET /api/v1/clusters/{id}/remediation/assignees",
+		authz.RequireAny(authz.PermissionDataWrite, authz.PermissionProviderAdminister)(remediation.AssigneesHandler(db)))
+	protected.Handle("POST /api/v1/clusters/{id}/remediation/{itemId}/transition",
+		authz.RequireAny(authz.PermissionDataWrite, authz.PermissionProviderAdminister)(remediation.TransitionHandler(db)))
+	protected.Handle("POST /api/v1/clusters/{id}/remediation/{itemId}/assign",
+		authz.RequireAny(authz.PermissionDataWrite, authz.PermissionProviderAdminister)(remediation.AssignHandler(db)))
+	protected.Handle("POST /api/v1/clusters/{id}/remediation/{itemId}/comments",
+		authz.RequireAny(authz.PermissionDataWrite, authz.PermissionProviderAdminister)(remediation.CommentHandler(db)))
+	protected.Handle("POST /api/v1/clusters/{id}/remediation/{itemId}/due",
+		authz.RequireAny(authz.PermissionDataWrite, authz.PermissionProviderAdminister)(remediation.DueHandler(db)))
 	collectorHandler := collectorapi.NewHandler(db)
 	protected.Handle("POST /api/v1/clusters/{clusterID}/collector-credentials",
 		authz.Require(authz.PermissionProviderAdminister)(http.HandlerFunc(collectorHandler.CreateCredential)))
