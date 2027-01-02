@@ -10,11 +10,11 @@ import (
 // never decoded, so fixture values are arbitrary raw JSON.
 func TestPodSecurityResourcePresenceRequiresCPUOrMemory(t *testing.T) {
 	cases := []struct {
-	name         string
-	requests     map[string]json.RawMessage
-	limits       map[string]json.RawMessage
-	wantRequests bool
-	wantLimits   bool
+		name         string
+		requests     map[string]json.RawMessage
+		limits       map[string]json.RawMessage
+		wantRequests bool
+		wantLimits   bool
 	}{
 		{
 			name:         "cpu requests and memory limits",
