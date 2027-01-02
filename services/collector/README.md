@@ -21,6 +21,21 @@ failing collection) and each node's `kubeletVersion` from
 exactly one non-resource URL for this, `get` on `/version`; no new
 resource permissions were added.
 
+For security & reliability checks (Phase 7) each pod entry also
+carries only the named non-sensitive pod spec fields used by the
+catalogue: service-account name, `hostNetwork`/`hostPID`/`hostIPC`,
+token automount, pod/container `securityContext` identity and
+privilege booleans/ids (unset-vs-set preserved), capability `add`
+names, probe presence, resource request/limit presence, and the
+container image reference. Args, commands, env values/`valueFrom`,
+volumes and mounts are never decoded; init/ephemeral containers are
+not collected in v1. Snapshots set `security_metadata: true` only
+when every pod carries this metadata; the API rejects mixed
+snapshots. These fields ride the already-permitted pods list
+response — **no new RBAC permissions** (ClusterRole unchanged except
+the chart `appVersion` bump to 0.3.0). Upgrade order: deploy the API
+first (older APIs reject unknown fields), then the collector.
+
 ## Runtime configuration
 
 In-cluster deployments use the projected service-account token and CA at

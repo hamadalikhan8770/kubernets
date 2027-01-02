@@ -14,6 +14,7 @@ import {
   loadDashboardJson,
   moduleList,
   parseDriftBaseline,
+  parseSecurityDetails,
 } from "../lib/dashboard-api.ts";
 
 function fakeFetch({ status = 200, body = null, throwError = false }) {
@@ -170,6 +171,27 @@ delete missingClusterId.cluster_id;
 
 assert.equal(isHealthView(validHealthBase), true, "valid no-snapshot body passes");
 assert.equal(isHealthView({ ...validHealthBase, has_snapshot: true, collected_at: "2026-12-31T10:00:00Z", summary: { nodes: [], pods: [], deployments: [], events: [] } }), true, "valid snapshot body passes");
+// Phase 7 pod security payloads inside the health inventory.
+const secPod = {
+  namespace: "default", name: "web", phase: "Running", ready: true, service_account: "web-sa",
+  security: {
+    host_network: true, host_pid: false, host_ipc: false, automount_sa_token: false,
+    run_as_user: 1000, run_as_non_root: true,
+    containers: [{
+      name: "main", image: "registry.example/web:v1", privileged: true, run_as_user: 0,
+      allow_privilege_escalation: false, capabilities_add: ["SYS_ADMIN"],
+      has_readiness_probe: true, has_liveness_probe: false, has_startup_probe: false,
+      has_requests: true, has_limits: false,
+    }],
+  },
+};
+const secSummary = (pod, extra = {}) => ({ security_metadata: true, nodes: [], pods: [pod], deployments: [], events: [], ...extra });
+const secHealth = (summary) => ({ ...validHealthBase, has_snapshot: true, collected_at: "2026-12-31T10:00:00Z", summary });
+assert.equal(isHealthView(secHealth(secSummary(secPod))), true, "pod security payload passes");
+assert.equal(isHealthView(secHealth(secSummary({ ...secPod, security: { ...secPod.security, containers: [{ ...secPod.security.containers[0], capabilities_add: [1] }] } }))), false, "non-string capability rejected");
+assert.equal(isHealthView(secHealth(secSummary({ ...secPod, security: { ...secPod.security, host_network: "yes" } }))), false, "non-boolean host flag rejected");
+assert.equal(isHealthView(secHealth(secSummary(secPod, { security_metadata: "yes" }))), false, "non-boolean capability marker rejected");
+assert.equal(isHealthView(secHealth({ nodes: [], pods: [{ namespace: "default", name: "web", phase: "Running", ready: true }], deployments: [], events: [] })), true, "pre-Phase-7 pod without security still passes");
 assert.equal(isHealthView({}), false, "empty object is not a health view");
 assert.equal(isHealthView(null), false);
 assert.equal(isHealthView([]), false);
@@ -384,8 +406,11 @@ assert.equal(isUpgradeAssessment(without(upgradeRecord, "findings")), false, "mi
 assert.equal(isUpgradeAssessment(without(upgradeRecord, "dataset_version")), false);
 
 const securityRecord = {
-  id: "s1", category: "rbac", severity: "high", title: "Wildcard binding",
-  details: { binding: "admin" }, detected_at: "2026-12-31T09:00:00Z", resolved_at: null,
+  id: "s1", check_id: "KSR-PRIV-001", category: "privilege", severity: "critical",
+  title: "Privileged container", resource_kind: "Pod", resource_namespace: "default",
+  resource_name: "web-0", details: { catalogue_version: "2027-01-02.1" },
+  status: "open", detected_at: "2026-12-31T09:00:00Z", last_seen_at: "2026-12-31T10:00:00Z",
+  resolved_at: null, reopen_count: 0,
 };
 assert.equal(isSecurityFinding(securityRecord), true, "contract-shaped security finding passes");
 assert.equal(isSecurityFinding({ ...securityRecord, resolved_at: "2026-12-31T11:00:00Z" }), true);
@@ -393,6 +418,30 @@ assert.equal(isSecurityFinding(without(securityRecord, "title")), false);
 assert.equal(isSecurityFinding(without(securityRecord, "details")), false, "missing details RawMessage key");
 assert.equal(isSecurityFinding({ ...securityRecord, resolved_at: 5 }), false);
 assert.equal(isSecurityFinding({ ...securityRecord, severity: null }), false);
+assert.equal(isSecurityFinding(without(securityRecord, "check_id")), false, "Phase 7 check_id required");
+assert.equal(isSecurityFinding({ ...securityRecord, reopen_count: "1" }), false, "reopen_count must be a number");
+assert.equal(isSecurityFinding(without(securityRecord, "status")), false, "lifecycle status required");
+assert.equal(isSecurityFinding({ ...securityRecord, last_seen_at: 42 }), false);
+assert.equal(isSecurityFinding({ ...securityRecord, resource_name: null }), false);
+// Legacy rows backfilled by migration 000013 keep empty identity fields.
+assert.equal(isSecurityFinding({
+  ...securityRecord, check_id: "", resource_kind: "", resource_namespace: "", resource_name: "",
+}), true, "legacy backfilled finding passes");
+
+// parseSecurityDetails extracts engine explanation/guidance/evidence
+// defensively; legacy or malformed details degrade to nulls.
+const parsedDetails = parseSecurityDetails({
+  catalogue_version: "2027-01-02.1", explanation: "Privileged mode.", guidance: "Set privileged: false.",
+  evidence: { container: "main", privileged: true, image: "nginx", capabilities_add: ["SYS_ADMIN", "ALL"], nested: { x: 1 } },
+});
+assert.equal(parsedDetails.catalogueVersion, "2027-01-02.1");
+assert.equal(parsedDetails.explanation, "Privileged mode.");
+assert.equal(parsedDetails.guidance, "Set privileged: false.");
+assert.deepEqual(parsedDetails.evidence, [
+  ["container", "main"], ["privileged", "true"], ["image", "nginx"], ["capabilities_add", "SYS_ADMIN, ALL"],
+]);
+assert.deepEqual(parseSecurityDetails({}), { catalogueVersion: null, explanation: null, guidance: null, evidence: [] });
+assert.deepEqual(parseSecurityDetails("junk"), { catalogueVersion: null, explanation: null, guidance: null, evidence: [] });
 
 const remediationRecord = {
   id: "r1", title: "Scale web", description: "Replicas drifted", priority: "high",

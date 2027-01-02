@@ -132,13 +132,48 @@ function isSnapshotNode(value: unknown): boolean {
     (value.kubelet_version === undefined || typeof value.kubelet_version === "string");
 }
 
+function isSnapshotPodContainerSecurity(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (typeof value.name !== "string" || typeof value.image !== "string") return false;
+  if (typeof value.has_readiness_probe !== "boolean" ||
+      typeof value.has_liveness_probe !== "boolean" ||
+      typeof value.has_startup_probe !== "boolean" ||
+      typeof value.has_requests !== "boolean" ||
+      typeof value.has_limits !== "boolean") return false;
+  const optionalBooleans = ["privileged", "run_as_non_root", "allow_privilege_escalation", "read_only_root_filesystem"];
+  for (const key of optionalBooleans) {
+    if (value[key] !== undefined && typeof value[key] !== "boolean") return false;
+  }
+  const optionalNumbers = ["run_as_user", "run_as_group"];
+  for (const key of optionalNumbers) {
+    if (value[key] !== undefined && !isFiniteNumber(value[key])) return false;
+  }
+  if (value.capabilities_add !== undefined &&
+      !(Array.isArray(value.capabilities_add) && value.capabilities_add.every((capability) => typeof capability === "string"))) return false;
+  return true;
+}
+
+function isSnapshotPodSecurity(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (typeof value.host_network !== "boolean" ||
+      typeof value.host_pid !== "boolean" ||
+      typeof value.host_ipc !== "boolean") return false;
+  if (value.automount_sa_token !== undefined && typeof value.automount_sa_token !== "boolean") return false;
+  if (value.run_as_non_root !== undefined && typeof value.run_as_non_root !== "boolean") return false;
+  if (value.run_as_user !== undefined && !isFiniteNumber(value.run_as_user)) return false;
+  if (value.run_as_group !== undefined && !isFiniteNumber(value.run_as_group)) return false;
+  return Array.isArray(value.containers) && value.containers.every(isSnapshotPodContainerSecurity);
+}
+
 function isSnapshotPod(value: unknown): boolean {
   return isRecord(value) &&
     typeof value.namespace === "string" &&
     typeof value.name === "string" &&
     typeof value.phase === "string" &&
     typeof value.ready === "boolean" &&
-    (value.reason === undefined || typeof value.reason === "string");
+    (value.reason === undefined || typeof value.reason === "string") &&
+    (value.service_account === undefined || typeof value.service_account === "string") &&
+    (value.security === undefined || isSnapshotPodSecurity(value.security));
 }
 
 function isSnapshotDeployment(value: unknown): boolean {
@@ -170,6 +205,7 @@ function isSnapshotEvent(value: unknown): boolean {
 
 function isValidInventory(summary: Record<string, unknown>): boolean {
   if (summary.server_version !== undefined && typeof summary.server_version !== "string") return false;
+  if (summary.security_metadata !== undefined && typeof summary.security_metadata !== "boolean") return false;
   if (!Array.isArray(summary.nodes) || !summary.nodes.every(isSnapshotNode)) return false;
   if (!Array.isArray(summary.pods) || !summary.pods.every(isSnapshotPod)) return false;
   if (!Array.isArray(summary.deployments) || !summary.deployments.every(isSnapshotDeployment)) return false;
@@ -269,12 +305,59 @@ export function isUpgradeAssessment(value: unknown): boolean {
 export function isSecurityFinding(value: unknown): boolean {
   if (!isRecord(value)) return false;
   return typeof value.id === "string" &&
+    typeof value.check_id === "string" &&
     typeof value.category === "string" &&
     typeof value.severity === "string" &&
     typeof value.title === "string" &&
+    typeof value.resource_kind === "string" &&
+    typeof value.resource_namespace === "string" &&
+    typeof value.resource_name === "string" &&
     "details" in value &&
+    typeof value.status === "string" &&
     typeof value.detected_at === "string" &&
+    typeof value.last_seen_at === "string" &&
+    isFiniteNumber(value.reopen_count) &&
     isNullableStringField(value, "resolved_at");
+}
+
+// Security finding details are a json.RawMessage on the API.
+// Engine-produced findings carry explanation/guidance plus an
+// evidence record; legacy rows may carry anything (often {}).
+// Parse defensively: non-conforming shapes yield nulls rather
+// than a failed list, because the finding itself is valid.
+export interface SecurityFindingDetails {
+  catalogueVersion: string | null;
+  explanation: string | null;
+  guidance: string | null;
+  evidence: Array<[string, string]>;
+}
+
+function evidenceText(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (Array.isArray(value) && value.every((entry) => typeof entry === "string")) {
+    return (value as string[]).join(", ");
+  }
+  return null;
+}
+
+export function parseSecurityDetails(details: unknown): SecurityFindingDetails {
+  const empty: SecurityFindingDetails = { catalogueVersion: null, explanation: null, guidance: null, evidence: [] };
+  if (!isRecord(details)) return empty;
+  const evidence: Array<[string, string]> = [];
+  if (isRecord(details.evidence)) {
+    for (const [key, value] of Object.entries(details.evidence)) {
+      const text = evidenceText(value);
+      if (text !== null) evidence.push([key, text]);
+    }
+  }
+  return {
+    catalogueVersion: typeof details.catalogue_version === "string" ? details.catalogue_version : null,
+    explanation: typeof details.explanation === "string" ? details.explanation : null,
+    guidance: typeof details.guidance === "string" ? details.guidance : null,
+    evidence,
+  };
 }
 
 export function isRemediationItem(value: unknown): boolean {

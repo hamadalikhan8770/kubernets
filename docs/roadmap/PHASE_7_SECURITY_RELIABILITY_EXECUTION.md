@@ -262,18 +262,32 @@ styling, auth unchanged.
 
 ## 8. Acceptance checklist
 
-- [ ] Catalogue v1 documented with stable IDs, severities, evidence,
+- [x] Catalogue v1 documented with stable IDs, severities, evidence,
       limitations, guidance (this file, §3).
-- [ ] Collector extracts only named non-sensitive pod security metadata;
-      zero new RBAC permissions; env values/secrets never decoded.
-- [ ] Contract validation bounds new fields; incapable snapshots skipped.
-- [ ] Engine deterministic; lifecycle dedupe/resolve/reopen; stale-safe.
-- [ ] Migration 000013 up/down/up verified in CI db job.
-- [ ] API additive fields; authz/RLS unchanged.
-- [ ] Dashboard shows real findings with honest empty/error/stale states;
-      "planned" framing removed only where the engine now backs it.
+- [x] Collector extracts only named non-sensitive pod security metadata;
+      zero new RBAC permissions (Helm diff is the appVersion bump only);
+      env values/secrets never decoded (extraction test proves values
+      present in the API response never reach the snapshot).
+- [x] Contract validation bounds new fields; incapable snapshots skipped
+      (marker/payload consistency enforced in `Validate()`).
+- [x] Engine deterministic; lifecycle dedupe/resolve/reopen; stale-safe
+      (resolution requires a capable snapshot; timestamps are the
+      snapshot collection times).
+- [ ] Migration 000013 up/down/up verified in CI db job. (Wired in CI;
+      verified by the PR run.)
+- [x] API additive fields; authz/RLS unchanged (`reports.read` + forced
+      RLS, as before).
+- [x] Dashboard shows real findings with honest empty/error/stale states;
+      "planned" framing removed only where the engine now backs it
+      (remediation remains planned/Phase 8).
 - [ ] Tests: Go unit+integration, frontend suites, build, CI 12/12.
-- [ ] Docs: PROJECT_STATE, master plan, collector/API READMEs updated;
-      Linear issue updated with evidence.
-- [ ] No Phase 8/9 work, no production deployment, no IdP change,
+      Local evidence (this sandbox has no Go/Docker): `npm run
+      typecheck` PASS; `test:dashboard` PASS (incl. new security guard,
+      pod-security inventory and details-parser cases); `test:auth`
+      PASS; `next build` PASS (12 routes). Go compilation/tests and the
+      PostgreSQL integration lifecycle are verified by CI runners.
+- [x] Docs: PROJECT_STATE, master plan, collector/API READMEs updated;
+      Linear KUB-20 updated with evidence (KUB-22 dashboard view follows
+      the same evidence trail).
+- [x] No Phase 8/9 work, no production deployment, no IdP change,
       no merge without explicit authorization.

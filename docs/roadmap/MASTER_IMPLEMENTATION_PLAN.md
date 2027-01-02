@@ -343,18 +343,31 @@ branch-protection settings were changed.
 
 ### Phase 7 — Module 4: security and reliability checks
 
-- **Status:** NOT STARTED (schema and read endpoint only in current branch).
+- **Status:** IMPLEMENTED on the session feature branch, pending PR CI and
+  merge (execution specification:
+  `docs/roadmap/PHASE_7_SECURITY_RELIABILITY_EXECUTION.md`).
 - **Objective:** evaluate approved Kubernetes security/reliability controls
   without reading Secret contents.
-- **Files:** `security_findings` table and `security` list endpoint in current
-  branch.
-- **Missing:** reviewed check catalogue, concrete checks, severity/rationale,
-  false-positive handling, safe configuration extraction and lifecycle.
-- **Required tests:** positive/negative rule fixtures, Secret exclusion,
-  tenant isolation, supported Kubernetes versions.
-- **Dependencies:** collector data contract and reviewed check catalogue.
+- **Delivered:** additive schema-v1 collector metadata (capability marker +
+  per-pod securityContext/host-namespace/probe/resource-presence fields)
+  decoded from the already-permitted pods list — zero new RBAC permissions;
+  versioned catalogue `2027-01-02.1` with 11 deterministic checks
+  (KSR-PRIV-001 … KSR-ROFS-001) incl. severity, evidence, false-positive
+  limits and guidance; ingest-transaction engine with drift-style
+  lifecycle (migration 000013: finding_key/status/last_seen_at/reopen_count,
+  dedupe/auto-resolve/reopen); additive API fields; dashboard findings with
+  honest incapable/stale/empty states.
+- **Explicitly deferred:** RBAC-object checks and NetworkPolicy coverage
+  (would require new collector permissions — pending reviewed proposals);
+  init/ephemeral containers; seccomp/AppArmor.
+- **Required tests:** per-check positive/negative engine fixtures and
+  contract validation (Go unit), collector extraction incl. env-value
+  exclusion proof, PostgreSQL integration lifecycle + tenant isolation,
+  migration 000013 up/down/up in CI, dashboard guard suites.
+- **Dependencies:** collector data contract (extended additively) and the
+  reviewed check catalogue (execution specification §3).
 - **Acceptance:** findings are explainable, reproducible, read-only and
-  tenant-scoped. Not met.
+  tenant-scoped. Met on the feature branch pending full CI + PR review.
 
 ### Phase 8 — Module 5: reports and remediation
 

@@ -283,11 +283,25 @@ constraints are not collected and are published as unverified
 prerequisites on every result. See
 `docs/roadmap/PHASE_6_UPGRADE_READINESS_EXECUTION.md`.
 
+Security & reliability findings (Phase 7) are produced during
+collector ingestion by the versioned catalogue `2027-01-02.1`
+(`services/api/internal/security`): 11 deterministic pod-level
+checks with evidence, explanations and guidance, persisted with a
+drift-style lifecycle (migration 000013 — `finding_key` dedupe,
+auto-resolution, reopen counting). Only snapshots whose collector
+reported pod security metadata (`security_metadata`) are evaluated;
+others are skipped without side effects. `GET /clusters/{id}/security`
+returns the additive finding fields (`check_id`, resource identity,
+`status`, `last_seen_at`, `reopen_count`; catalogue details in
+`details`). RBAC-object and NetworkPolicy checks are deliberately
+deferred pending reviewed collector-permission proposals. See
+`docs/roadmap/PHASE_7_SECURITY_RELIABILITY_EXECUTION.md`.
+
 Not yet implemented: login/token issuance (tokens are verified,
 but there is no configured production login), product routes using
 the `data.write` permission, cluster write endpoints, general
-configuration drift beyond the Deployment replica baseline,
-security/reliability checks, and reports/remediation workflows.
+configuration drift beyond the Deployment replica baseline, and
+reports/remediation workflows.
 The collector pipeline is a separate machine-authenticated path; it does
 not reuse OIDC user tokens. A real Kubernetes cluster and an approved
 identity provider are still required for end-to-end operational
