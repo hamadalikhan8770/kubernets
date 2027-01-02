@@ -161,6 +161,53 @@ REVOKE ALL ON FUNCTION due_report_schedules() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION due_report_schedules() TO kubeservice_app;
 
 -- ------------------------------------------------------------------
+-- Audit append path for read-only viewer transactions. Customer
+-- viewers export reports, and every export must be audited, but
+-- the kubeservice_viewer role deliberately has no INSERT privilege
+-- on audit_log (tenanttx suite asserts direct inserts are denied).
+-- This SECURITY DEFINER function is the single sanctioned append
+-- path: it validates the requested tenant scope against the
+-- transaction GUCs set by tenanttx and fails closed on mismatch.
+-- Domain tables remain SELECT-only for viewers; only the
+-- append-only audit log gains this path (UPDATE/DELETE are still
+-- rejected by the audit_log trigger for every role).
+-- ------------------------------------------------------------------
+CREATE FUNCTION append_audit_event(
+    p_provider_id uuid,
+    p_customer_id uuid,
+    p_actor_user_id uuid,
+    p_actor_email text,
+    p_action text,
+    p_target_type text,
+    p_target_id text,
+    p_metadata jsonb
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+    IF p_provider_id IS DISTINCT FROM app_current_provider() THEN
+        RAISE EXCEPTION 'append_audit_event: provider mismatch' USING ERRCODE = '42501';
+    END IF;
+    IF app_current_customer() IS NOT NULL
+       AND p_customer_id IS DISTINCT FROM app_current_customer() THEN
+        RAISE EXCEPTION 'append_audit_event: customer mismatch' USING ERRCODE = '42501';
+    END IF;
+    INSERT INTO public.audit_log (provider_id, customer_id, actor_user_id,
+                                  actor_email, action, target_type,
+                                  target_id, metadata)
+    VALUES (p_provider_id, p_customer_id, p_actor_user_id, p_actor_email,
+            p_action, p_target_type, p_target_id,
+            COALESCE(p_metadata, '{}'::jsonb));
+END $$;
+
+REVOKE ALL ON FUNCTION append_audit_event(uuid, uuid, uuid, text, text, text, text, jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION append_audit_event(uuid, uuid, uuid, text, text, text, text, jsonb)
+    TO kubeservice_app, kubeservice_viewer;
+
+-- ------------------------------------------------------------------
 -- Transactional outbox. Rows are enqueued in the business
 -- transaction and stay 'pending' in v1: no delivery provider is
 -- configured, so nothing is ever claimed delivered.

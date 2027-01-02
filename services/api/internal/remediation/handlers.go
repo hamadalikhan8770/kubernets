@@ -297,7 +297,6 @@ func ListHandler(db *sql.DB) http.Handler {
 				return err
 			}
 			defer rows.Close()
-			var err error
 			items, err = scanItemRows(rows)
 			return err
 		})

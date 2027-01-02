@@ -11,6 +11,7 @@ BEGIN
 END $$;
 
 DROP FUNCTION IF EXISTS due_report_schedules();
+DROP FUNCTION IF EXISTS append_audit_event(uuid, uuid, uuid, text, text, text, text, jsonb);
 DROP TABLE IF EXISTS notification_outbox CASCADE;
 DROP TABLE IF EXISTS report_schedules CASCADE;
 DROP TABLE IF EXISTS reports CASCADE;

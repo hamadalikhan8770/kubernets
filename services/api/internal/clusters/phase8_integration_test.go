@@ -266,6 +266,14 @@ func TestIntegrationPhase8ReportsAndRemediation(t *testing.T) {
 		if _, err := db.Exec(`DELETE FROM reports WHERE cluster_id = $1`, clClusterAlpha); err == nil {
 			t.Fatal("app role DELETE on reports succeeded; want permission denied")
 		}
+		// The audit definer function must reject a scope that does
+		// not match the transaction GUCs (here: no GUCs set at all).
+		if _, err := db.Exec(`SELECT append_audit_event($1,$2,NULL,'x@y.example','report.exported','report','t','{}'::jsonb)`, clProvider1, clCustomer1a); err == nil {
+			t.Fatal("append_audit_event without tenant GUCs succeeded; want scope-mismatch denial")
+		}
+		if _, err := db.Exec(`UPDATE remediation_events SET note = 'tampered' WHERE cluster_id = $1`, clClusterAlpha); err == nil {
+			t.Fatal("app role UPDATE on remediation_events succeeded; want permission denied")
+		}
 	})
 
 	// ---- remediation lifecycle ----

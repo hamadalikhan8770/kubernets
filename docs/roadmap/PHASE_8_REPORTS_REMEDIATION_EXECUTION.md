@@ -175,7 +175,11 @@ This is the documented blocker, not a silent gap.
 
 Reads (list/detail/export/history/events/assignees-list excepted):
 `reports.read` — all roles, tenant-scoped by RLS (customer_viewer sees
-own customer only; DB SELECT-only backstop). Writes (generate report,
+own customer only). Domain writes are blocked for viewers at two
+layers (RequireAny + no writer grants); audit appends from viewer
+transactions (report exports) go through the GUC-validating
+`append_audit_event` SECURITY DEFINER function, since the viewer
+role deliberately holds no direct audit_log INSERT privilege. Writes (generate report,
 create schedule/disable, remediation create/transition/comment/assign,
 assignees list): **write-any** = `data.write` OR `provider.administer`
 (operator + admin) via new `authz.RequireAny`. Customer roles have

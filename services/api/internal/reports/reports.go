@@ -151,7 +151,6 @@ type ReportSummary struct {
 	DriftOpen        int        `json:"drift_open"`
 	SecurityOpen     int        `json:"security_open"`
 	UpgradeStatus    string     `json:"upgrade_status"`
-	SectionSummary   string     `json:"-"`
 }
 
 // Schedule is a persisted report-generation schedule.
@@ -321,10 +320,12 @@ func WriteAudit(tx *sql.Tx, scope Scope, actor Actor, action, targetType, target
 	if actor.UserID != "" {
 		actorID = actor.UserID
 	}
+	// append_audit_event is the sanctioned audit append path: it
+	// validates the tenant scope against the transaction GUCs.
+	// It also serves customer_viewer export audits, whose role
+	// deliberately has no direct INSERT privilege on audit_log.
 	_, err = tx.Exec(
-		`INSERT INTO audit_log (provider_id, customer_id, actor_user_id,
-		                        actor_email, action, target_type, target_id, metadata)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+		`SELECT append_audit_event($1,$2,$3,$4,$5,$6,$7,$8)`,
 		scope.ProviderID, scope.CustomerID, actorID, actor.Email,
 		action, targetType, targetID, raw,
 	)
