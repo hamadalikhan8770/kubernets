@@ -1,7 +1,11 @@
-import Link from "next/link";
+// Login entry (server component, as originally designed). When OIDC is
+// not configured the login route redirects here with
+// ?error=not-configured&settings=<problem names>. Only these setting
+// names may be echoed back for diagnostics; anything else in the query
+// string is ignored, so attacker-supplied values are never printed.
+// The allowlist mirrors the server's own problem names
+// (app/lib/oidc-server.ts) — keep the two in sync.
 
-// Only these setting names may be echoed back for diagnostics;
-// anything else in the query string is ignored.
 const KNOWN_SETTINGS = new Set([
   "APP_BASE_URL",
   "OIDC_AUTHORIZATION_ENDPOINT",
@@ -27,20 +31,34 @@ export default async function LoginPage({
 }) {
   const { error, settings } = await searchParams;
   const missingSettings = safeSettingNames(settings);
+
   return (
-    <main className="shell">
-      <section className="topbar"><h1>KubeService Report</h1></section>
-      <section className="panel">
-        <h2>Sign in</h2>
-        {error ? <p className="error">Sign-in could not be completed ({error}). Verify OIDC configuration and try again.</p> : null}
-        {missingSettings.length > 0 ? (
-          <p className="error">
-            Missing or invalid settings: {missingSettings.join(", ")}. For local development, rerun the
-            dev startup script so it regenerates the frontend environment file.
-          </p>
+    <main className="center-shell">
+      <section className="login-card" aria-labelledby="login-title">
+        <span className="brand-mark" aria-hidden="true">KS</span>
+        <h1 id="login-title">KubeService Report</h1>
+        <p className="muted" style={{ margin: "0 0 0.4rem" }}>
+          Tenant-scoped Kubernetes operations reporting.
+        </p>
+        {error ? (
+          <div className="alert alert-error" role="alert">
+            <p>Sign-in could not be completed ({error}). Verify OIDC configuration and try again.</p>
+            {missingSettings.length > 0 ? (
+              <p>
+                Missing or invalid settings: {missingSettings.join(", ")}. For local development, rerun the
+                dev startup script so it regenerates the frontend environment file.
+              </p>
+            ) : null}
+          </div>
         ) : null}
-        <a className="button" href="/api/auth/login">Continue with OIDC</a>
-        <p><Link href="/">Back</Link></p>
+        <p style={{ marginTop: "1rem" }}>
+          <a className="btn" href="/api/auth/login">Continue with OIDC</a>
+        </p>
+        <p className="muted small" style={{ marginTop: "1rem" }}>
+          Authentication uses OpenID Connect (authorization code flow with PKCE).
+          Access tokens are kept server-side in an HttpOnly cookie; tenant data is
+          scoped by the API on every request.
+        </p>
       </section>
     </main>
   );

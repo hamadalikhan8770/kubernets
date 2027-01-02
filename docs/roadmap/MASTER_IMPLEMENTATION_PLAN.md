@@ -123,23 +123,48 @@ branch-protection settings were changed.
 
 ### Phase 3 — Frontend foundation and cluster overview
 
-- **Status:** PARTIALLY COMPLETE on main (PR #42 merged).
+- **Status:** FRONTEND COMPLETE (professional dashboard milestone, PR-based);
+  production-IdP acceptance items still pending owner decisions.
 - **Objective:** provide the first real user journey for login and
   tenant-scoped cluster viewing.
 - **Completed evidence:** dashboard scaffold existed on main; merged PR #42
   added the cluster list/detail UI and server-side PKCE callback/proxy routes
   with an access-token-only backend session and an automated local-provider
-  route integration test.
+  route integration test. The Phase 3 completion milestone (frontend-only;
+  see `docs/roadmap/PHASE_3_DASHBOARD_COMPLETION_EXECUTION.md`) adds: an
+  authenticated app shell (dark navy collapsible sidebar, mobile drawer,
+  topbar, account menu with role/provider/customer and sign-out); an overview
+  whose every metric derives from real tenant-scoped API responses
+  (`app/lib/dashboard-metrics.ts`, unit-tested incl. the empty tenant);
+  searchable/filterable cluster inventory with honest planned-registration
+  notice (no registration API exists — backend design recorded in the
+  execution doc); a tabbed cluster workspace (structured nodes/pods/
+  deployments/events, collector status, drift baseline + field-level
+  expected-vs-observed evidence, upgrade readiness with kubelet skew,
+  unverified-prerequisite honesty, stale marking, history, and manual
+  provider-admin evaluation); module index pages for drift and upgrade
+  readiness; and security/remediation screens explicitly marked as planned
+  Phase 7/8 engines over real stored rows. OIDC PKCE/state/nonce, HttpOnly
+  cookie BFF, tenant isolation, RBAC/RLS, and the read-only collector are
+  unchanged.
 - **Files:** `app/app/page.tsx`, `app/app/login/`, `app/app/clusters/`,
-  `app/app/api/`, `app/lib/oidc-server.ts`.
-- **Missing:** selected IdP config, usable provisioned test account, browser
-  end-to-end test, robust session refresh/revocation, responsive/accessibility
-  review, and full loading/error/empty-state validation.
+  `app/app/drift/`, `app/app/upgrade/`, `app/app/security/`,
+  `app/app/remediation/`, `app/app/api/`, `app/lib/oidc-server.ts`,
+  `app/lib/dashboard-metrics.ts`, `app/components/`.
+- **Missing:** selected IdP config (ADR-0001 pending owner approval), usable
+  provisioned test account, real-browser end-to-end sign-in pass on the owner
+  machine, robust session refresh/revocation policy, and a cluster
+  registration API (designed, not implemented — see execution doc).
 - **Required tests:** typecheck, production build, frontend unit/e2e tests,
-  real-provider sign-in when approved.
+  real-provider sign-in when approved. Frontend checks pass for this
+  milestone (`typecheck`, `next build`, `test:auth`, `test:dashboard` incl.
+  metrics derivations; rendered-route smoke checks). No real-browser
+  automation exists in the sandbox; signed-in rendering is evidenced by the
+  mock-IdP flow test plus HTTP-level checks, not a manual browser pass.
 - **Dependencies:** Phase 2 acceptance and IdP decision.
 - **Acceptance:** user can sign in and only see authorized tenant clusters;
-  unauthenticated/expired sessions fail closed. Not yet met.
+  unauthenticated/expired sessions fail closed. UI portion met; real-IdP
+  portion not yet met (owner decision pending).
 
 ### Phase 4 — Read-only collector and Module 1: cluster health
 
