@@ -188,6 +188,8 @@ func ValidateComment(body string) (string, error) {
 // LoadItem fetches one item inside tx (RLS-scoped).
 func LoadItem(tx *sql.Tx, itemID string) (Item, error) {
 	var item Item
+	var sourceType, sourceID, createdBy, assignee sql.NullString
+	var dueAtScanned, resolvedScanned sql.NullTime
 	err := tx.QueryRow(
 		`SELECT id::text, provider_id::text, customer_id::text, cluster_id::text,
 		        title, description, priority, status,
@@ -197,15 +199,41 @@ func LoadItem(tx *sql.Tx, itemID string) (Item, error) {
 		   FROM remediation_items WHERE id = $1`, itemID,
 	).Scan(&item.ID, &item.ProviderID, &item.CustomerID, &item.ClusterID,
 		&item.Title, &item.Description, &item.Priority, &item.Status,
-		&item.SourceType, &item.SourceID, &item.CreatedBy, &item.Assignee,
-		&item.DueAt, &item.CreatedAt, &item.ResolvedAt)
+		&sourceType, &sourceID, &createdBy, &assignee,
+		&dueAtScanned, &item.CreatedAt, &resolvedScanned)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Item{}, ErrItemNotFound
 		}
 		return Item{}, fmt.Errorf("load remediation item: %w", err)
 	}
+	applyItemNulls(&item, sourceType, sourceID, createdBy, assignee, dueAtScanned, resolvedScanned)
 	return item, nil
+}
+
+// applyItemNulls copies scanned nullable columns into the item's
+// pointer fields. Scanning directly into **string/**time.Time is
+// not portable across drivers, so handlers scan Null* locals
+// (the established modules package pattern).
+func applyItemNulls(item *Item, sourceType, sourceID, createdBy, assignee sql.NullString, dueAt, resolvedAt sql.NullTime) {
+	if sourceType.Valid {
+		item.SourceType = &sourceType.String
+	}
+	if sourceID.Valid {
+		item.SourceID = &sourceID.String
+	}
+	if createdBy.Valid {
+		item.CreatedBy = &createdBy.String
+	}
+	if assignee.Valid {
+		item.Assignee = &assignee.String
+	}
+	if dueAt.Valid {
+		item.DueAt = &dueAt.Time
+	}
+	if resolvedAt.Valid {
+		item.ResolvedAt = &resolvedAt.Time
+	}
 }
 
 func writeEvent(tx *sql.Tx, scope reports.Scope, itemID string, actor reports.Actor,
@@ -275,6 +303,8 @@ func Create(tx *sql.Tx, scope reports.Scope, actor reports.Actor, in CreateInput
 	}
 
 	var item Item
+	var sourceType, sourceID, createdBy, assignee sql.NullString
+	var dueAtScanned, resolvedScanned sql.NullTime
 	err := tx.QueryRow(
 		`INSERT INTO remediation_items (provider_id, customer_id, cluster_id,
 		                                title, description, priority,
@@ -289,11 +319,12 @@ func Create(tx *sql.Tx, scope reports.Scope, actor reports.Actor, in CreateInput
 		in.Description, in.Priority, sourceType, sourceID, createdBy, assignee, in.DueAt,
 	).Scan(&item.ID, &item.ProviderID, &item.CustomerID, &item.ClusterID,
 		&item.Title, &item.Description, &item.Priority, &item.Status,
-		&item.SourceType, &item.SourceID, &item.CreatedBy, &item.Assignee,
-		&item.DueAt, &item.CreatedAt, &item.ResolvedAt)
+		&sourceType, &sourceID, &createdBy, &assignee,
+		&dueAtScanned, &item.CreatedAt, &resolvedScanned)
 	if err != nil {
 		return Item{}, fmt.Errorf("create remediation item: %w", err)
 	}
+	applyItemNulls(&item, sourceType, sourceID, createdBy, assignee, dueAtScanned, resolvedScanned)
 	if err := writeEvent(tx, scope, item.ID, actor, "created",
 		nil, &item.Status, nil, item.Assignee, ""); err != nil {
 		return Item{}, err
@@ -551,10 +582,26 @@ func LoadEvents(tx *sql.Tx, itemID string) ([]Event, error) {
 	events := []Event{}
 	for rows.Next() {
 		var ev Event
-		if err := rows.Scan(&ev.ID, &ev.EventType, &ev.ActorUserID,
-			&ev.FromStatus, &ev.ToStatus, &ev.FromAssignee, &ev.ToAssignee,
+		var actorID, fromStatus, toStatus, fromAssignee, toAssignee sql.NullString
+		if err := rows.Scan(&ev.ID, &ev.EventType, &actorID,
+			&fromStatus, &toStatus, &fromAssignee, &toAssignee,
 			&ev.Note, &ev.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan remediation event: %w", err)
+		}
+		if actorID.Valid {
+			ev.ActorUserID = &actorID.String
+		}
+		if fromStatus.Valid {
+			ev.FromStatus = &fromStatus.String
+		}
+		if toStatus.Valid {
+			ev.ToStatus = &toStatus.String
+		}
+		if fromAssignee.Valid {
+			ev.FromAssignee = &fromAssignee.String
+		}
+		if toAssignee.Valid {
+			ev.ToAssignee = &toAssignee.String
 		}
 		events = append(events, ev)
 	}

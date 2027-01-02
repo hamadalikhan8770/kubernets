@@ -1,0 +1,54 @@
+name: gofmt autofix (temporary, Phase 8)
+
+# TEMPORARY: formats Phase 8 Go files and commits the result as
+# the bot. Removed in the follow-up commit once formatting is
+# adopted (same pattern used in Phase 7). Scoped to the Phase 8
+# files only; vendor and pre-existing files are untouched.
+
+on:
+  push:
+    branches: [arena/1f56009f-kubernets]
+
+permissions:
+  contents: write
+
+jobs:
+  gofmt:
+    name: gofmt Phase 8 files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: arena/1f56009f-kubernets
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/api/go.mod
+      - name: Format Phase 8 Go files
+        run: |
+          gofmt -w \
+            services/api/internal/reports/reports.go \
+            services/api/internal/reports/build.go \
+            services/api/internal/reports/export.go \
+            services/api/internal/reports/handlers.go \
+            services/api/internal/reports/scheduler.go \
+            services/api/internal/reports/reports_test.go \
+            services/api/internal/remediation/remediation.go \
+            services/api/internal/remediation/handlers.go \
+            services/api/internal/remediation/remediation_test.go \
+            services/api/internal/authz/authz.go \
+            services/api/internal/clusters/phase8_integration_test.go \
+            services/api/internal/clusters/modules_integration_test.go \
+            services/api/internal/clusters/clusters_integration_test.go \
+            services/api/internal/modules/modules.go \
+            services/api/cmd/server/main.go
+      - name: Commit formatting if needed
+        run: |
+          if git diff --quiet; then
+            echo "already formatted"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "gofmt: format Phase 8 Go files (temporary autofix)"
+          git push

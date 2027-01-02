@@ -213,12 +213,15 @@ func scanItemRows(rows *sql.Rows) ([]Item, error) {
 	items := []Item{}
 	for rows.Next() {
 		var item Item
+		var sourceType, sourceID, createdBy, assignee sql.NullString
+		var dueAtScanned, resolvedScanned sql.NullTime
 		if err := rows.Scan(&item.ID, &item.ProviderID, &item.CustomerID,
 			&item.ClusterID, &item.Title, &item.Description, &item.Priority,
-			&item.Status, &item.SourceType, &item.SourceID, &item.CreatedBy,
-			&item.Assignee, &item.DueAt, &item.CreatedAt, &item.ResolvedAt); err != nil {
+			&item.Status, &sourceType, &sourceID, &createdBy,
+			&assignee, &dueAtScanned, &item.CreatedAt, &resolvedScanned); err != nil {
 			return nil, err
 		}
+		applyItemNulls(&item, sourceType, sourceID, createdBy, assignee, dueAtScanned, resolvedScanned)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {

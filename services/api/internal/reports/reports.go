@@ -262,6 +262,8 @@ func (s *Service) GenerateInTx(tx *sql.Tx, scope Scope, actor Actor, input Gener
 	}
 
 	var report Report
+	var genBy, idemKeyScanned sql.NullString
+	var srcCollectedScanned sql.NullTime
 	err = tx.QueryRow(
 		`INSERT INTO reports (provider_id, customer_id, cluster_id, title,
 		                        generated_at, generated_by_user_id,
@@ -277,17 +279,28 @@ func (s *Service) GenerateInTx(tx *sql.Tx, scope Scope, actor Actor, input Gener
 		sourceCollectedAny, sourceStale,
 	).Scan(&report.ID, &report.ProviderID, &report.CustomerID,
 		&report.ClusterID, &report.Title, &report.GeneratedAt,
-		&report.GeneratedBy, &report.IdempotencyKey,
+		&genBy, &idemKeyScanned,
 		&report.ContentVersion, &report.Content,
-		&report.SourceCollected, &report.SourceStale)
+		&srcCollectedScanned, &report.SourceStale)
 	if err != nil {
 		return Report{}, false, fmt.Errorf("insert report: %w", err)
+	}
+	if genBy.Valid {
+		report.GeneratedBy = &genBy.String
+	}
+	if idemKeyScanned.Valid {
+		report.IdempotencyKey = &idemKeyScanned.String
+	}
+	if srcCollectedScanned.Valid {
+		report.SourceCollected = &srcCollectedScanned.Time
 	}
 	return report, false, nil
 }
 
 func loadReport(tx *sql.Tx, id string) (Report, error) {
 	var report Report
+	var genBy, idemKeyScanned sql.NullString
+	var srcCollectedScanned sql.NullTime
 	err := tx.QueryRow(
 		`SELECT id::text, provider_id::text, customer_id::text, cluster_id::text,
 		        title, generated_at, generated_by_user_id::text,
@@ -296,14 +309,23 @@ func loadReport(tx *sql.Tx, id string) (Report, error) {
 		   FROM reports WHERE id = $1`, id,
 	).Scan(&report.ID, &report.ProviderID, &report.CustomerID,
 		&report.ClusterID, &report.Title, &report.GeneratedAt,
-		&report.GeneratedBy, &report.IdempotencyKey,
+		&genBy, &idemKeyScanned,
 		&report.ContentVersion, &report.Content,
-		&report.SourceCollected, &report.SourceStale)
+		&srcCollectedScanned, &report.SourceStale)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Report{}, ErrReportNotFound
 		}
 		return Report{}, fmt.Errorf("load report: %w", err)
+	}
+	if genBy.Valid {
+		report.GeneratedBy = &genBy.String
+	}
+	if idemKeyScanned.Valid {
+		report.IdempotencyKey = &idemKeyScanned.String
+	}
+	if srcCollectedScanned.Valid {
+		report.SourceCollected = &srcCollectedScanned.Time
 	}
 	return report, nil
 }

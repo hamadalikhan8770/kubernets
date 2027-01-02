@@ -176,10 +176,18 @@ func ListHandler(svc *Service) http.Handler {
 			for rows.Next() {
 				var sum ReportSummary
 				var raw []byte
+				var genBy sql.NullString
+				var srcCollected sql.NullTime
 				if err := rows.Scan(&sum.ID, &sum.Title, &sum.GeneratedAt,
-					&sum.GeneratedBy, &sum.ContentVersion,
-					&sum.SourceCollected, &sum.SourceStale, &raw); err != nil {
+					&genBy, &sum.ContentVersion,
+					&srcCollected, &sum.SourceStale, &raw); err != nil {
 					return err
+				}
+				if genBy.Valid {
+					sum.GeneratedBy = &genBy.String
+				}
+				if srcCollected.Valid {
+					sum.SourceCollected = &srcCollected.Time
 				}
 				var content ReportContent
 				if err := json.Unmarshal(raw, &content); err == nil {
@@ -315,6 +323,8 @@ func ExportHandler(svc *Service) http.Handler {
 }
 
 func loadReportInCluster(tx *sql.Tx, clusterID, reportID string, out *Report) error {
+	var genBy, idemKeyScanned sql.NullString
+	var srcCollectedScanned sql.NullTime
 	err := tx.QueryRow(
 		`SELECT id::text, provider_id::text, customer_id::text, cluster_id::text,
 		        title, generated_at, generated_by_user_id::text,
@@ -322,13 +332,22 @@ func loadReportInCluster(tx *sql.Tx, clusterID, reportID string, out *Report) er
 		        source_collected_at, source_stale
 		   FROM reports WHERE id = $1 AND cluster_id = $2`, reportID, clusterID,
 	).Scan(&out.ID, &out.ProviderID, &out.CustomerID, &out.ClusterID,
-		&out.Title, &out.GeneratedAt, &out.GeneratedBy, &out.IdempotencyKey,
-		&out.ContentVersion, &out.Content, &out.SourceCollected, &out.SourceStale)
+		&out.Title, &out.GeneratedAt, &genBy, &idemKeyScanned,
+		&out.ContentVersion, &out.Content, &srcCollectedScanned, &out.SourceStale)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrReportNotFound
 		}
 		return err
+	}
+	if genBy.Valid {
+		out.GeneratedBy = &genBy.String
+	}
+	if idemKeyScanned.Valid {
+		out.IdempotencyKey = &idemKeyScanned.String
+	}
+	if srcCollectedScanned.Valid {
+		out.SourceCollected = &srcCollectedScanned.Time
 	}
 	return nil
 }
@@ -379,6 +398,7 @@ func CreateScheduleHandler(svc *Service) http.Handler {
 		}
 
 		var schedule Schedule
+		var createdByScanned, lastReportScanned sql.NullString
 		err = tenanttx.WithTx(r.Context(), svc.db, claims, func(tx *sql.Tx) error {
 			scope, err := ClusterScope(tx, clusterID)
 			if err != nil {
@@ -400,10 +420,16 @@ func CreateScheduleHandler(svc *Service) http.Handler {
 				*req.IntervalHours, nextRun, actor.UserID,
 			).Scan(&schedule.ID, &schedule.ProviderID, &schedule.CustomerID,
 				&schedule.ClusterID, &schedule.IntervalHours, &schedule.Enabled,
-				&schedule.NextRunAt, &schedule.CreatedBy, &schedule.LastReportID,
+				&schedule.NextRunAt, &createdByScanned, &lastReportScanned,
 				&schedule.CreatedAt)
 			if err != nil {
 				return err
+			}
+			if createdByScanned.Valid {
+				schedule.CreatedBy = &createdByScanned.String
+			}
+			if lastReportScanned.Valid {
+				schedule.LastReportID = &lastReportScanned.String
 			}
 			return WriteAudit(tx, scope, actor, "report_schedule.created",
 				"report_schedule", schedule.ID, map[string]any{
@@ -455,10 +481,17 @@ func ListSchedulesHandler(svc *Service) http.Handler {
 			schedules = []Schedule{}
 			for rows.Next() {
 				var sc Schedule
+				var createdByScanned, lastReportScanned sql.NullString
 				if err := rows.Scan(&sc.ID, &sc.ProviderID, &sc.CustomerID,
 					&sc.ClusterID, &sc.IntervalHours, &sc.Enabled, &sc.NextRunAt,
-					&sc.CreatedBy, &sc.LastReportID, &sc.CreatedAt); err != nil {
+					&createdByScanned, &lastReportScanned, &sc.CreatedAt); err != nil {
 					return err
+				}
+				if createdByScanned.Valid {
+					sc.CreatedBy = &createdByScanned.String
+				}
+				if lastReportScanned.Valid {
+					sc.LastReportID = &lastReportScanned.String
 				}
 				schedules = append(schedules, sc)
 			}
@@ -493,6 +526,7 @@ func DisableScheduleHandler(svc *Service) http.Handler {
 			return
 		}
 		var schedule Schedule
+		var createdByScanned, lastReportScanned sql.NullString
 		err := tenanttx.WithTx(r.Context(), svc.db, claims, func(tx *sql.Tx) error {
 			scope, err := ClusterScope(tx, clusterID)
 			if err != nil {
@@ -534,9 +568,18 @@ func DisableScheduleHandler(svc *Service) http.Handler {
 				   FROM report_schedules WHERE id = $1 AND cluster_id = $2`,
 				scheduleID, clusterID).Scan(&schedule.ID, &schedule.ProviderID,
 				&schedule.CustomerID, &schedule.ClusterID, &schedule.IntervalHours,
-				&schedule.Enabled, &schedule.NextRunAt, &schedule.CreatedBy,
-				&schedule.LastReportID, &schedule.CreatedAt)
-			return err
+				&schedule.Enabled, &schedule.NextRunAt, &createdByScanned,
+				&lastReportScanned, &schedule.CreatedAt)
+			if err != nil {
+				return err
+			}
+			if createdByScanned.Valid {
+				schedule.CreatedBy = &createdByScanned.String
+			}
+			if lastReportScanned.Valid {
+				schedule.LastReportID = &lastReportScanned.String
+			}
+			return nil
 		})
 		if err != nil {
 			writeServiceError(w, err)
