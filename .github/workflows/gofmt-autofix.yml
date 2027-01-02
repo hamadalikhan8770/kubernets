@@ -1,0 +1,34 @@
+# TEMPORARY (PR #59 correction): runs gofmt -w on tracked
+# non-vendor Go files and pushes the result back to this
+# branch. Deleted immediately after use; branch-scoped only.
+name: gofmt autofix (temporary)
+on:
+  push:
+    branches: [arena/1f56009f-kubernets]
+    paths: [".github/workflows/gofmt-autofix.yml"]
+permissions:
+  contents: write
+jobs:
+  format:
+    name: gofmt autofix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: arena/1f56009f-kubernets
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - name: Apply gofmt to tracked non-vendor Go files and push back
+        run: |
+          files=$(git ls-files '*.go' | grep -v '^vendor/')
+          gofmt -w $files
+          if git diff --quiet; then
+            echo "already formatted"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "TEMPORARY gofmt autofix (PR #59 correction) [skip ci]"
+          git push

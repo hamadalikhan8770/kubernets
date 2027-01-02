@@ -411,7 +411,7 @@ func TestCollectExtractsPodSecurityMetadataWithoutSecretValues(t *testing.T) {
 									"capabilities":             map[string]any{"add": []any{"SYS_ADMIN"}},
 								},
 								"readinessProbe": map[string]any{"httpGet": map[string]any{"path": "/readyz"}},
-								"resources":      map[string]any{"requests": map[string]any{"cpu": "100m"}},
+								"resources":      map[string]any{"requests": map[string]any{"cpu": "100m", "ephemeral-storage": "1Gi"}, "limits": map[string]any{"memory": "128Mi", "ephemeral-storage": "2Gi"}},
 								"env": []any{
 									map[string]any{"name": "PASSWORD", "value": "do-not-collect-this-value"},
 								},
@@ -485,8 +485,8 @@ func TestCollectExtractsPodSecurityMetadataWithoutSecretValues(t *testing.T) {
 		t.Errorf("probe presence = readiness %v liveness %v startup %v",
 			container.HasReadinessProbe, container.HasLivenessProbe, container.HasStartupProbe)
 	}
-	if !container.HasRequests || container.HasLimits {
-		t.Errorf("resource presence = requests %v limits %v", container.HasRequests, container.HasLimits)
+	if !container.HasRequests || !container.HasLimits {
+		t.Errorf("resource presence = requests %v limits %v, want both true (cpu/memory keys)", container.HasRequests, container.HasLimits)
 	}
 	if len(container.CapabilitiesAdd) != 1 || container.CapabilitiesAdd[0] != "SYS_ADMIN" {
 		t.Errorf("capabilities_add = %v, want [SYS_ADMIN]", container.CapabilitiesAdd)
@@ -497,6 +497,11 @@ func TestCollectExtractsPodSecurityMetadataWithoutSecretValues(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "do-not-collect-this-value") {
 		t.Fatal("env value leaked into snapshot")
+	}
+	for _, quantity := range []string{"100m", "128Mi", "1Gi", "2Gi"} {
+		if strings.Contains(string(encoded), quantity) {
+			t.Fatalf("resource quantity %q leaked into snapshot", quantity)
+		}
 	}
 	if err := snapshot.Validate(); err != nil {
 		t.Fatalf("collected snapshot fails contract validation: %v", err)

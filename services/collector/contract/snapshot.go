@@ -127,7 +127,7 @@ type PodSecurity struct {
 // PodContainerSecurity is one regular pod container's security
 // posture (init/ephemeral containers are not collected in v1).
 // Only named securityContext fields, capability names, probe
-// presence and resource presence are decoded from the API;
+// presence and cpu/memory resource presence are decoded from the API;
 // args, commands, env values and volumes are never read.
 type PodContainerSecurity struct {
 	Name                     string   `json:"name"`

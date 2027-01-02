@@ -163,6 +163,9 @@ func TestEvaluateSingleAspectPerCheck(t *testing.T) {
 		{"no liveness probe", func(p *contract.Pod) {
 			withContainer(p, func(c *contract.PodContainerSecurity) { c.HasLivenessProbe = false })
 		}, "KSR-PROBE-002"},
+		{"no requests", func(p *contract.Pod) {
+			withContainer(p, func(c *contract.PodContainerSecurity) { c.HasRequests = false })
+		}, "KSR-RES-001"},
 		{"no limits", func(p *contract.Pod) {
 			withContainer(p, func(c *contract.PodContainerSecurity) { c.HasLimits = false })
 		}, "KSR-RES-001"},

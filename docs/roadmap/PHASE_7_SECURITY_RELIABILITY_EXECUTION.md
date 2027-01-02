@@ -169,7 +169,9 @@ Deterministic rules over pod spec metadata. Severity uses the existing
   Guidance: add liveness (and keep startup separate if slow-starting).
 
 ### KSR-RES-001 — Missing resource requests or limits (low, `resources`)
-- Condition: container lacks requests and/or limits (cpu/memory presence).
+- Condition: container lacks a `cpu` or `memory` key in requests and/or
+  limits. Other resource keys (e.g. `ephemeral-storage`) do not count;
+  quantities are never decoded or stored.
 - Evidence: which of requests/limits are missing. Limitation: presence
   only — adequacy of values is not judged in v1. Guidance: set requests
   for scheduling and limits for noisy-neighbor protection.

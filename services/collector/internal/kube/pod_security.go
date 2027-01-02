@@ -12,7 +12,7 @@ import (
 // API response: host-namespace flags, service-account name and
 // token automount, pod/container securityContext identity and
 // privilege fields, capability names, probe presence, and
-// resource request/limit presence. Args, commands, env values
+// cpu/memory resource request/limit presence. Args, commands, env values
 // (including valueFrom), volumes and mounts are deliberately
 // never read — the same discipline the drift collector applies
 // to deployment pod templates. Init and ephemeral containers
@@ -67,7 +67,9 @@ type kubeCapabilities struct {
 }
 
 // kubeResources decodes request/limit key presence only;
-// values are never materialised.
+// values are never materialised. Only the cpu and memory keys
+// count towards the KSR-RES-001 presence checks; unrelated
+// keys such as ephemeral-storage do not.
 type kubeResources struct {
 	Requests map[string]json.RawMessage `json:"requests"`
 	Limits   map[string]json.RawMessage `json:"limits"`
@@ -109,10 +111,21 @@ func podSecurity(spec kubePodSpec) (string, *contract.PodSecurity) {
 			}
 		}
 		if resources := container.Resources; resources != nil {
-			converted.HasRequests = len(resources.Requests) > 0
-			converted.HasLimits = len(resources.Limits) > 0
+			converted.HasRequests = hasCPUOrMemory(resources.Requests)
+			converted.HasLimits = hasCPUOrMemory(resources.Limits)
 		}
 		security.Containers = append(security.Containers, converted)
 	}
 	return spec.ServiceAccountName, security
+}
+
+// hasCPUOrMemory reports whether a requests/limits map carries
+// a cpu or memory key. Values are never decoded — presence of
+// the key is the only signal the catalogue consumes.
+func hasCPUOrMemory(resources map[string]json.RawMessage) bool {
+	if _, ok := resources["cpu"]; ok {
+		return true
+	}
+	_, ok := resources["memory"]
+	return ok
 }
