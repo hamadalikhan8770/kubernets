@@ -79,7 +79,7 @@ func TestRunDoesNotRetryPermanentDeliveryFailure(t *testing.T) {
 	if len(submitter.snapshots) != 1 {
 		t.Fatalf("submit attempts = %d, want 1", len(submitter.snapshots))
 	}
-	if !reflect.DeepEqual(logs, []string{"collector snapshot delivery failed"}) {
+	if !reflect.DeepEqual(logs, []string{"collector collection started", "collector snapshot delivery failed: snapshot API returned HTTP 401"}) {
 		t.Fatalf("logs = %v", logs)
 	}
 }

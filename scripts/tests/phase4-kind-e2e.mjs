@@ -62,7 +62,7 @@ const KIND_CONFIG_FILE = path.join(WORK, "kind-config.yaml");
 const COMPOSE_OVERRIDE_FILE = path.join(WORK, "compose.override.yml");
 const SA_TOKEN_FILE = path.join(WORK, "sa-token");
 const CREDENTIAL_FILE = path.join(ROOT, ".local", "collector", "kubeservice-credential");
-const COLLECTOR_BIN = path.join(WORK, "collector-bin");
+const COLLECTOR_BIN = path.join(WORK, process.platform === "win32" ? "collector-bin.exe" : "collector-bin");
 const HOST_COLLECTOR_VERSION = "phase4-host-e2e";
 const POD_COLLECTOR_VERSION = "0.2.0"; // Chart appVersion
 
@@ -72,7 +72,7 @@ const HELM_VERSION = process.env.PHASE4_HELM_VERSION || "v4.3.3";
 const REQUIRE_INCLUSTER = process.env.PHASE4_REQUIRE_INCLUSTER === "1";
 
 const COMPOSE_PROJECT = "ksr-phase4";
-const PG_HOST_PORT = "55432";
+const PG_HOST_PORT = process.env.PHASE4_PG_HOST_PORT || "45432";
 const KC_HOST_PORT = "18180";
 const API_HOST_PORT = "18080";
 const PROXY_HOST_PORT = "8443";
@@ -189,7 +189,7 @@ function spawnLogged(name, cmd, args, opts = {}) {
   });
   child._logFile = logFile;
   state.procs.push(child);
-  child.on("error", () => {});
+  child.on("error", (err) => { child.spawnError = err; });
   return child;
 }
 
@@ -343,7 +343,7 @@ async function ensureTools() {
   const isWin = process.platform === "win32";
   const arch = archName();
   await ensureTool("kind", KIND_VERSION, async (dest) => {
-    const asset = isWin ? `kind-windows-${arch}.exe` : `kind-linux-${arch}`;
+    const asset = isWin ? `kind-windows-${arch}` : `kind-linux-${arch}`;
     await downloadTo(`https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/${asset}`, dest);
   });
   await ensureTool("kubectl", KUBECTL_VERSION, async (dest) => {
@@ -660,7 +660,7 @@ async function startStack() {
   runAllowFail("docker", composeArgs("down", "-v", "--remove-orphans"), { env: stackEnv });
   composeRun("up", "-d", "postgres");
   await pollUntil(async () => {
-    const r = runAllowFail("docker", composeArgs("exec", "-T", "postgres", "pg_isready", "-U", "kubeservice", "-d", "kubeservice"), { env: stackEnv });
+    const r = runAllowFail("docker", composeArgs("exec", "-T", "postgres", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "kubeservice", "-d", "kubeservice"), { env: stackEnv });
     return r.status === 0;
   }, 180_000, 3000, "PostgreSQL");
   const migrationsDir = path.join(ROOT, "db", "migrations");
@@ -754,10 +754,15 @@ async function insertTestCluster() {
 }
 
 async function startNext() {
-  assert.ok(fs.existsSync(path.join(ROOT, "app", "node_modules")),
-    "app/node_modules missing — run: npm ci --prefix app");
-  const npm = findOnPath("npm") || (process.platform === "win32" ? "npm.cmd" : "npm");
-  state.nextChild = spawnLogged("next-dev", npm, ["run", "dev"], {
+  const nextCli = path.join(ROOT, "app", "node_modules", "next", "dist", "bin", "next");
+
+  assert.ok(fs.existsSync(nextCli), `Next.js CLI not found: ${nextCli}`);
+
+  state.nextSpawnError = null;
+
+  // Run Next directly through node.exe. This avoids Windows npm.cmd
+  // shell-launch ambiguity and preserves the actual child-process error.
+  state.nextChild = spawnLogged("next-dev", process.execPath, [nextCli, "dev"], {
     cwd: path.join(ROOT, "app"),
     env: {
       PORT: NEXT_PORT,
@@ -768,15 +773,55 @@ async function startNext() {
       OIDC_TOKEN_ENDPOINT: `${KC_BASE}/realms/kubeservice-local/protocol/openid-connect/token`,
       OIDC_JWKS_URI: `${KC_BASE}/realms/kubeservice-local/protocol/openid-connect/certs`,
       OIDC_CLIENT_ID: "kubeservice-local-app",
+      NEXT_TELEMETRY_DISABLED: "1",
     },
   });
-  await pollUntil(async () => {
-    const r = await fetchJson(`${NEXT_BASE}/login`);
-    return r.status === 200;
-  }, 300_000, 3000, "Next.js dev server");
-  return `frontend dev server on ${NEXT_BASE} (API_BASE_URL=${API_BASE})`;
-}
 
+  state.nextChild.once("error", (err) => {
+    state.nextSpawnError = err?.message || String(err);
+  });
+
+  const deadline = Date.now() + 120000;
+  let lastError = "No HTTP response yet";
+
+  while (Date.now() < deadline) {
+    if (state.nextSpawnError) {
+      throw new Error(`Next.js process could not start: ${state.nextSpawnError}`);
+    }
+
+    if (state.nextChild.exitCode !== null) {
+      const logPath = path.join(LOGS, "next-dev.log");
+      const logTail = fs.existsSync(logPath)
+        ? fs.readFileSync(logPath, "utf8").slice(-3000)
+        : "(Next.js log missing)";
+
+      throw new Error(
+        `Next.js exited early (code=${state.nextChild.exitCode}, signal=${state.nextChild.signalCode || "none"}): ${logTail}`
+      );
+    }
+
+    try {
+      const r = await fetchJson(`${NEXT_BASE}/login`);
+
+      if (r.status === 200) {
+        return `frontend dev server ready on ${NEXT_BASE} using direct Node CLI`;
+      }
+
+      lastError = `HTTP ${r.status}`;
+    } catch (err) {
+      lastError = err?.cause?.code || err?.message || String(err);
+    }
+
+    await sleep(1500);
+  }
+
+  const logPath = path.join(LOGS, "next-dev.log");
+  const logTail = fs.existsSync(logPath)
+    ? fs.readFileSync(logPath, "utf8").slice(-3000)
+    : "(Next.js log missing)";
+
+  throw new Error(`Next.js did not become ready: ${lastError}; log: ${logTail}`);
+}
 async function createCredentialViaBff(adminCookie) {
   const res = await fetch(`${NEXT_BASE}/api/backend/api/v1/clusters/${state.clusterId}/collector-credentials`, {
     method: "POST",
@@ -1018,8 +1063,37 @@ async function runHostCollector() {
   });
   state.hostCollectorChild = child;
   try {
-    await pollUntil(async () => snapshotCount(HOST_COLLECTOR_VERSION) >= baseline + 2, 300_000, 3000,
-      "host collector scheduled deliveries");
+      const deadline = Date.now() + 300_000;
+      const collectorLog = path.join(LOGS, "host-collector.log");
+
+      const collectorLogTail = () => fs.existsSync(collectorLog)
+        ? fs.readFileSync(collectorLog, "utf8").slice(-3000)
+        : "(collector log unavailable)";
+
+      while (true) {
+
+        if (child.spawnError) {
+          throw new Error(`Host collector failed to spawn: ${child.spawnError.message}`);
+        }
+
+        if (child.exitCode !== null) {
+          throw new Error(
+            `Host collector exited early (code=${child.exitCode}, signal=${child.signalCode || "none"}): ${collectorLogTail()}`
+          );
+        }
+
+        if (snapshotCount(HOST_COLLECTOR_VERSION) >= baseline + 2) {
+          break;
+        }
+
+        if (Date.now() >= deadline) {
+          throw new Error(
+            `Host collector scheduled deliveries timed out. Log: ${collectorLogTail()}`
+          );
+        }
+
+        await sleep(3000);
+      }
   } finally {
     if (child.exitCode === null) child.kill(process.platform === "win32" ? "SIGTERM" : "SIGTERM");
     await waitForExit(child, 30000);
