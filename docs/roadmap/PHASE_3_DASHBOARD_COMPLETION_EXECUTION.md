@@ -199,3 +199,48 @@ styling-class bug (`button` → `btn`) before commit. Still not claimed: a
 real-browser signed-in pass (no Docker/Keycloak/PostgreSQL/browser in this
 sandbox — owner machine remains the manual check, as with PR #55) and the
 Phase 4 live harness re-run (unchanged code paths; CI covers it).
+
+## 7. PR #58 review fixes (2027-01-02)
+
+Independent review of PR #58 found two health-data accuracy issues,
+fixed before merge:
+
+1. **Health API errors were treated as missing snapshots.** Each
+   list page had a local `fetchHealth()` returning `null` for every
+   non-2xx/network outcome, and `summarizeOverview` counted
+   `!health` as *awaiting first collection*. Fix: a discriminated
+   `HealthResult` (`snapshot` / `no-snapshot` / `http-error` /
+   `network-error`) produced by the shared `fetchClusterHealth()` in
+   `app/lib/dashboard-api.ts` (built on the existing
+   `loadDashboardJson` classifier, extended with `health` and
+   `module` contexts; identity/cluster messages unchanged). Metrics
+   map failures to a distinct `unavailable` effective status:
+   `awaitingCollector` counts only successful no-snapshot responses,
+   failures are counted separately (`unavailable`), never healthy,
+   and a registered degraded record no longer leaks through a failed
+   load. The overview shows a warning alert + per-row "Unable to
+   load health" (with the classifier message as tooltip); the
+   clusters page gains a "Health unavailable" status filter.
+   Regression tests cover 401/403/500/503, network failure,
+   unreadable bodies, successful no-snapshot, and the counting
+   invariant (failures ≠ awaiting).
+2. **Cluster-detail `Promise.all` hid sibling data.** The nested
+   `Promise.all` + throw discarded every section when any one
+   request failed, and all panels gated on the global health state.
+   Fix: independent per-module loaders (health via
+   `fetchClusterHealth`, drift/upgrade/security/remediation/
+   baseline via `loadDashboardJson(..., "module")`, role via
+   `.../me`) with per-module loading/error state; panels render
+   their own skeleton/error without hiding other sections. Baseline
+   seeding and manual evaluation stay disabled (with explanatory
+   notes) when health data could not be loaded. Mutation logic is
+   unchanged. Module-isolation tests assert one section's 503
+   resolves as its own error result while a sibling succeeds.
+
+Verified locally: `typecheck`, `test:dashboard` (incl. the new
+classification/isolation/regression suites), `test:auth`, production
+build (12 routes), HTTP smoke checks. Still not claimed: component
+-level React tests (no such harness exists in this repo; the loaders'
+classification is unit-tested and the wiring typechecked, built, and
+covered by CI's full-stack OIDC + Phase 4 live e2e jobs).
+Not merged until CI on the updated PR head is green.

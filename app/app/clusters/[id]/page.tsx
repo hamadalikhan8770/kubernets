@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import AppShell from "@/components/AppShell";
 import { ErrorAlert, SeverityBadge, StaleBadge, StatusBadge, formatDateTime } from "@/components/ui";
+import { fetchClusterHealth, loadDashboardJson } from "@/lib/dashboard-api";
 import { snapshotInventory, type EffectiveStatus } from "@/lib/dashboard-metrics";
 
 type Health = {
@@ -95,6 +96,10 @@ type UpgradeAssessment = {
 };
 
 type TabKey = "overview" | "drift" | "upgrade" | "security" | "remediation";
+
+// Independently loaded sections. Each has its own loading and error
+// state so one failing request never hides another section's data.
+type ModuleKey = "health" | "drift" | "upgrade" | "security" | "remediation" | "baseline";
 
 const TABS: { key: TabKey; label: string }[] = [
   { key: "overview", label: "Overview" },
@@ -189,7 +194,15 @@ function upgradeStatusBadge(status: string): ReactNode {
 export default function ClusterHealthPage({ params }: { params: Promise<{ id: string }> }) {
   const [id, setId] = useState("");
   const [health, setHealth] = useState<Health | null>(null);
-  const [error, setError] = useState("");
+  const [moduleErrors, setModuleErrors] = useState<Partial<Record<ModuleKey, string>>>({});
+  const [moduleLoading, setModuleLoading] = useState<Partial<Record<ModuleKey, boolean>>>({
+    health: true,
+    drift: true,
+    upgrade: true,
+    security: true,
+    remediation: true,
+    baseline: true,
+  });
   const [driftFindings, setDriftFindings] = useState<DriftFinding[]>([]);
   const [securityFindings, setSecurityFindings] = useState<SecurityFinding[]>([]);
   const [remediationItems, setRemediationItems] = useState<RemediationItem[]>([]);
@@ -213,46 +226,77 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
 
   useEffect(() => {
     if (!id) return;
-    void Promise.all([
-      Promise.all(
-        ["health", "drift", "upgrade", "security", "remediation"].map(async (module) => {
-          const response = await fetch(`/api/backend/api/v1/clusters/${encodeURIComponent(id)}/${module}`, {
-            cache: "no-store",
-          });
-          if (!response.ok) throw new Error(`${module} data is unavailable.`);
-          return [module, await response.json()] as const;
-        }),
-      ),
-      fetch(`/api/backend/api/v1/clusters/${encodeURIComponent(id)}/drift-baselines`, {
-        cache: "no-store",
-      }).then(async (response) => {
-        if (!response.ok) throw new Error("Drift baseline data is unavailable.");
-        return (await response.json()) as { baseline: DriftBaseline | null };
-      }),
-      fetch("/api/backend/api/v1/me", { cache: "no-store" }).then(async (response) => {
-        if (!response.ok) return false;
-        const identity = (await response.json()) as { role?: string };
-        return identity.role === "provider_admin";
-      }),
-    ])
-      .then(([results, baselineResponse, providerAdmin]) => {
-        for (const [module, payload] of results) {
-          if (module === "health") {
-            setHealth(payload as unknown as Health);
-          } else if (module === "drift") {
-            setDriftFindings(((payload as Record<string, unknown>).drift as DriftFinding[]) || []);
-          } else if (module === "upgrade") {
-            setUpgradeAssessments(((payload as Record<string, unknown>).upgrade as UpgradeAssessment[]) || []);
-          } else if (module === "security") {
-            setSecurityFindings(((payload as Record<string, unknown>).security as SecurityFinding[]) || []);
-          } else if (module === "remediation") {
-            setRemediationItems(((payload as Record<string, unknown>).remediation as RemediationItem[]) || []);
-          }
-        }
-        setBaseline(baselineResponse.baseline);
-        setIsProviderAdmin(providerAdmin);
-      })
-      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Unable to load health."));
+    let cancelled = false;
+    const base = `/api/backend/api/v1/clusters/${encodeURIComponent(id)}`;
+
+    const markLoading = (key: ModuleKey, loading: boolean) => {
+      if (!cancelled) setModuleLoading((prev) => ({ ...prev, [key]: loading }));
+    };
+    const markError = (key: ModuleKey, message: string) => {
+      if (cancelled) return;
+      setModuleErrors((prev) => ({ ...prev, [key]: message }));
+      setModuleLoading((prev) => ({ ...prev, [key]: false }));
+    };
+
+    // Each section loads independently: a failure in one marks only
+    // that section's error state and never discards other sections'
+    // data (the previous Promise.all + throw did exactly that).
+    async function loadHealth() {
+      markLoading("health", true);
+      const result = await fetchClusterHealth(id);
+      if (cancelled) return;
+      if (result.kind === "http-error" || result.kind === "network-error") {
+        markError("health", result.message);
+        return;
+      }
+      setHealth(result.health as unknown as Health);
+      markLoading("health", false);
+    }
+
+    async function loadList<T>(
+      key: "drift" | "upgrade" | "security" | "remediation",
+      apply: (items: T[]) => void,
+    ) {
+      markLoading(key, true);
+      const result = await loadDashboardJson<Record<string, unknown>>(`${base}/${key}`, "module");
+      if (cancelled) return;
+      if (result.status === "error") {
+        markError(key, result.message);
+        return;
+      }
+      apply((result.data[key] as T[]) || []);
+      markLoading(key, false);
+    }
+
+    async function loadBaseline() {
+      markLoading("baseline", true);
+      const result = await loadDashboardJson<{ baseline: DriftBaseline | null }>(
+        `${base}/drift-baselines`,
+        "module",
+      );
+      if (cancelled) return;
+      if (result.status === "error") {
+        markError("baseline", result.message);
+        return;
+      }
+      setBaseline(result.data.baseline);
+      markLoading("baseline", false);
+    }
+
+    async function loadIdentityRole() {
+      const result = await loadDashboardJson<{ role?: string }>("/api/backend/api/v1/me", "identity");
+      if (cancelled) return;
+      setIsProviderAdmin(result.status === "ok" && result.data.role === "provider_admin");
+    }
+
+    void loadHealth();
+    void loadList<DriftFinding>("drift", setDriftFindings);
+    void loadList<UpgradeAssessment>("upgrade", setUpgradeAssessments);
+    void loadList<SecurityFinding>("security", setSecurityFindings);
+    void loadList<RemediationItem>("remediation", setRemediationItems);
+    void loadBaseline();
+    void loadIdentityRole();
+    return () => { cancelled = true; };
   }, [id]);
 
   async function saveBaselineFromSnapshot() {
@@ -365,15 +409,15 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
         ))}
       </div>
 
-      {error ? <ErrorAlert message={error} /> : null}
-      {!health && !error ? (
-        <div aria-busy="true" aria-label="Loading cluster">
-          <div className="skeleton" style={{ height: 180 }} />
-        </div>
-      ) : null}
 
-      {health && tab === "overview" ? (
+      {tab === "overview" ? (
         <div role="tabpanel" id="panel-overview" aria-labelledby="tab-overview">
+          {moduleLoading.health ? (
+            <div aria-busy="true" aria-label="Loading health"><div className="skeleton" style={{ height: 180 }} /></div>
+          ) : moduleErrors.health ? (
+            <section className="card"><ErrorAlert message={moduleErrors.health} /></section>
+          ) : health ? (
+          <>
           <section className="card" aria-label="Health status">
             <h2>Health status</h2>
             <dl className="kv">
@@ -492,14 +536,20 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
               </section>
             </>
           ) : null}
+          </>
+          ) : null}
         </div>
       ) : null}
 
-      {health && tab === "drift" ? (
+      {tab === "drift" ? (
         <div role="tabpanel" id="panel-drift" aria-labelledby="tab-drift">
           <section className="card" aria-label="Configuration baseline">
             <h2>Configuration baseline</h2>
-            {baseline ? (
+            {moduleLoading.baseline ? (
+              <div aria-busy="true" aria-label="Loading baseline"><div className="skeleton skeleton-line" style={{ width: "60%" }} /></div>
+            ) : moduleErrors.baseline ? (
+              <ErrorAlert message={moduleErrors.baseline} />
+            ) : baseline ? (
               <>
                 <p className="muted">
                   Baseline revision {baseline.revision} · {baseline.deployments.length} Deployment targets · created {formatDateTime(baseline.created_at)}
@@ -524,19 +574,26 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
             {isProviderAdmin ? (
               <>
                 <p className="muted small" style={{ marginTop: "0.8rem" }}>Saving a baseline appends a new revision from the latest snapshot; drift findings are recalculated on the next collector snapshot.</p>
-                <button className="btn secondary" type="button" onClick={() => void saveBaselineFromSnapshot()} disabled={savingBaseline || !health.has_snapshot}>
+                <button className="btn secondary" type="button" onClick={() => void saveBaselineFromSnapshot()} disabled={savingBaseline || !health?.has_snapshot}>
                   {savingBaseline ? "Saving baseline…" : "Set baseline from latest snapshot"}
                 </button>
               </>
             ) : (
               <p className="muted small">Only provider administrators can save a baseline.</p>
             )}
+            {isProviderAdmin && moduleErrors.health ? (
+              <p className="muted small" style={{ marginTop: "0.5rem" }}>Health data could not be loaded, so a baseline cannot be seeded from a snapshot right now.</p>
+            ) : null}
             {baselineError ? <div style={{ marginTop: "0.8rem" }}><ErrorAlert message={baselineError} /></div> : null}
           </section>
 
           <section className="card" aria-label="Drift findings">
             <h2>Drift findings</h2>
-            {driftFindings.length === 0 ? (
+            {moduleLoading.drift ? (
+              <div aria-busy="true" aria-label="Loading drift findings"><div className="skeleton" style={{ height: 120 }} /></div>
+            ) : moduleErrors.drift ? (
+              <ErrorAlert message={moduleErrors.drift} />
+            ) : driftFindings.length === 0 ? (
               <p className="muted">No drift findings are recorded. Findings are produced when a snapshot is compared with the active baseline.</p>
             ) : (
               <div className="table-wrap"><table className="data">
@@ -589,9 +646,13 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
         </div>
       ) : null}
 
-      {health && tab === "upgrade" ? (
+      {tab === "upgrade" ? (
         <div role="tabpanel" id="panel-upgrade" aria-labelledby="tab-upgrade">
-          {latestUpgrade ? (
+          {moduleLoading.upgrade ? (
+            <div aria-busy="true" aria-label="Loading upgrade assessments"><div className="skeleton" style={{ height: 160 }} /></div>
+          ) : moduleErrors.upgrade ? (
+            <section className="card"><ErrorAlert message={moduleErrors.upgrade} /></section>
+          ) : latestUpgrade ? (
             <section className="card" aria-label="Latest upgrade assessment">
               <h2>Latest assessment {upgradeStatusBadge(latestUpgrade.status)}{latestUpgrade.stale ? <> <StaleBadge /></> : null}</h2>
               <dl className="kv">
@@ -652,10 +713,13 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
                     onChange={(event) => setTargetVersion(event.target.value)}
                   />
                 </div>
-                <button className="btn" type="button" onClick={() => void evaluateUpgrade()} disabled={evaluatingUpgrade || !health.has_snapshot}>
+                <button className="btn" type="button" onClick={() => void evaluateUpgrade()} disabled={evaluatingUpgrade || !health?.has_snapshot}>
                   {evaluatingUpgrade ? "Evaluating…" : "Evaluate now"}
                 </button>
               </div>
+              {moduleErrors.health ? (
+                <p className="muted small" style={{ marginTop: "0.6rem" }}>Health data could not be loaded, so evaluation is unavailable until a snapshot is reachable.</p>
+              ) : null}
               {upgradeError ? <div style={{ marginTop: "0.8rem" }}><ErrorAlert message={upgradeError} /></div> : null}
             </section>
           ) : (
@@ -684,14 +748,18 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
         </div>
       ) : null}
 
-      {health && tab === "security" ? (
+      {tab === "security" ? (
         <div role="tabpanel" id="panel-security" aria-labelledby="tab-security">
           <div className="alert alert-info" role="note">
             <p><strong>Planned engine (Phase 7).</strong> Automated security and reliability checks are not yet implemented. This view shows only findings already stored for this cluster; an empty list does not mean the cluster was verified secure.</p>
           </div>
           <section className="card" aria-label="Stored security findings">
             <h2>Stored security findings</h2>
-            {securityFindings.length === 0 ? (
+            {moduleLoading.security ? (
+              <div aria-busy="true" aria-label="Loading security findings"><div className="skeleton" style={{ height: 120 }} /></div>
+            ) : moduleErrors.security ? (
+              <ErrorAlert message={moduleErrors.security} />
+            ) : securityFindings.length === 0 ? (
               <p className="muted">No security findings are stored for this cluster.</p>
             ) : (
               <div className="table-wrap"><table className="data">
@@ -713,14 +781,18 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
         </div>
       ) : null}
 
-      {health && tab === "remediation" ? (
+      {tab === "remediation" ? (
         <div role="tabpanel" id="panel-remediation" aria-labelledby="tab-remediation">
           <div className="alert alert-info" role="note">
             <p><strong>Planned engine (Phase 8).</strong> Customer reports and remediation tracking are not yet implemented as an automated workflow. This view shows only remediation items already stored for this cluster.</p>
           </div>
           <section className="card" aria-label="Stored remediation items">
             <h2>Stored remediation items</h2>
-            {remediationItems.length === 0 ? (
+            {moduleLoading.remediation ? (
+              <div aria-busy="true" aria-label="Loading remediation items"><div className="skeleton" style={{ height: 120 }} /></div>
+            ) : moduleErrors.remediation ? (
+              <ErrorAlert message={moduleErrors.remediation} />
+            ) : remediationItems.length === 0 ? (
               <p className="muted">No remediation items are stored for this cluster.</p>
             ) : (
               <div className="table-wrap"><table className="data">

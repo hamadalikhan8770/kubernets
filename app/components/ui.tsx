@@ -21,6 +21,7 @@ export function StatusBadge({ status }: { status: EffectiveStatus | string }) {
     status === "active" ? "Active" :
     status === "enrolling" ? "Enrolling" :
     status === "archived" ? "Archived" :
+    status === "unavailable" ? "Unavailable" :
     "Unknown";
   return <span className={`badge ${tone}`}><span className="dot" aria-hidden="true" />{label}</span>;
 }
