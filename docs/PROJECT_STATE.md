@@ -1,6 +1,6 @@
 # PROJECT_STATE.md — session recovery / live status
 
-Last updated: 2027-01-01
+Last updated: 2027-01-02
 
 ## Product decision (2026-12-31)
 User approved **START DEVELOPMENT**. Desk research (Notion Market Validation
@@ -35,7 +35,32 @@ production-complete or production-deployed. ADR-0001 remains
 Proposed: the production identity-provider choice, account provisioning, and
 real-provider login are still awaiting owner approval. (A loopback-only
 local Keycloak now provides development-machine sign-in against a
-synthetic demo tenant; it is not the production provider decision.) Do not treat completed
+synthetic demo tenant; it is not the production provider decision.)
+
+**Phase 3 (professional dashboard): FRONTEND COMPLETE (PR-based, this
+milestone).** The minimal dashboard was transformed into a production-quality
+authenticated UI: dark-navy app shell with collapsible/mobile navigation and
+account menu, an overview deriving every metric from real tenant-scoped API
+responses (no invented counts, scores, or history), a searchable/filterable
+cluster inventory, a tabbed cluster workspace (overview/health, nodes, pods,
+deployments, events, drift with field-level expected-vs-observed evidence,
+upgrade readiness with kubelet skew/unverified-prerequisite honesty and
+manual evaluation, collector status), and module index pages for drift and
+upgrade readiness. Security (Phase 7) and reports/remediation (Phase 8) are
+presented as **planned** engines over real stored rows — those tables exist
+but no producing engine is implemented, so empty lists are never shown as a
+security pass. Cluster self-registration remains **deferred**: there is no
+registration API, and the UI shows an honest planned notice rather than a
+fake save; the backend design is recorded in
+`docs/roadmap/PHASE_3_DASHBOARD_COMPLETION_EXECUTION.md`. OIDC PKCE,
+state/nonce validation, the HttpOnly cookie/BFF path, tenant isolation, and
+RBAC are unchanged. Frontend-only milestone: no backend, auth, RLS, or
+collector changes. Remaining Phase 3 acceptance gaps (owner-side): selected
+production IdP (ADR-0001 still pending), provisioned real test account,
+real-browser sign-in pass on the owner machine, and session
+refresh/revocation policy.
+
+Do not treat completed
 Phase 5 or Phase 6 modules as proof that the overall product is production
 ready. See `docs/roadmap/MASTER_IMPLEMENTATION_PLAN.md` for phase evidence
 and acceptance criteria.

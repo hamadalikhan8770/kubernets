@@ -130,14 +130,72 @@ no auth changes, no dependency additions.
 
 ## 5. Acceptance checklist
 
-- [ ] Shell: sidebar (collapsible, mobile drawer), topbar, account menu,
+- [x] Shell: sidebar (collapsible, mobile drawer), topbar, account menu,
       planned badges for security/remediation.
-- [ ] Overview metrics derive only from real responses; intentional empty state.
-- [ ] Clusters: search/filter/version/region/last-collection; honest
+- [x] Overview metrics derive only from real responses; intentional empty state.
+- [x] Clusters: search/filter/version/region/last-collection; honest
       registration notice (no fake create).
-- [ ] Cluster detail tabs with structured nodes/pods/deployments/events,
+- [x] Cluster detail tabs with structured nodes/pods/deployments/events,
       drift comparison, upgrade evidence/history/evaluation, collector status.
-- [ ] Security/remediation presented as planned engines over real stored rows.
-- [ ] Loading/error/empty states everywhere; responsive; keyboard-focus visible.
-- [ ] Tests above pass; docs updated (`PROJECT_STATE`, master plan, this file).
-- [ ] No production deployment, no IdP decision, no Phase 7/8 engine work.
+- [x] Security/remediation presented as planned engines over real stored rows.
+- [x] Loading/error/empty states everywhere; responsive; keyboard-focus visible.
+- [x] Tests above pass; docs updated (`PROJECT_STATE`, master plan, this file).
+- [x] No production deployment, no IdP decision, no Phase 7/8 engine work.
+
+## 6. Completion record (2027-01-02)
+
+Implementation landed frontend-only, exactly as audited above; no backend,
+auth, RLS, BFF-allowlist, or collector changes were needed or made.
+
+- **Shell** (`app/components/AppShell.tsx`, `app/app/globals.css`): dark navy
+  sidebar with KubeService Report branding, Dashboard overview / Clusters /
+  Configuration drift / Upgrade readiness / Security & reliability /
+  Reports & remediation navigation ("Planned" badges on the last two),
+  desktop collapse, mobile off-canvas drawer with scrim, sticky topbar, and
+  an account menu (subject, role label + raw role, provider, customer,
+  sign-out via the existing POST logout). Identity is verified through
+  `GET /api/v1/me` via the BFF; children render only for a verified identity,
+  with skeleton loading and a fail-closed sign-in prompt otherwise.
+- **Overview** (`app/app/page.tsx` + `app/lib/dashboard-metrics.ts`): total /
+  healthy / degraded / unknown+unreachable counts, latest collection time,
+  Kubernetes version distribution, Warning events from real snapshots, and a
+  sorted inventory — all derived from `GET /clusters` + per-cluster
+  `GET /health`. A cluster with no snapshot is **unknown**, never healthy.
+  The empty tenant renders an intentional professional empty state.
+- **Clusters** (`app/app/clusters/page.tsx`): search (name/region/version),
+  status filter, region, Kubernetes version, last-collected time, collector
+  version, detail navigation, and an honest "registration planned" notice
+  (no fake create — the deferred backend design in §2 stands).
+- **Cluster workspace** (`app/app/clusters/[id]/page.tsx`): tabs for
+  Overview (health/freshness/collector status + structured nodes, pods,
+  deployments, events), Configuration drift (baseline revision/targets,
+  field-level expected-vs-observed evidence, severity/status/reopen/
+  remediation lifecycle, provider-admin baseline-from-snapshot), Upgrade
+  readiness (current→target, ready/warning/blocked/unknown, findings,
+  kubelet versions, unverified prerequisites, stale marking, history,
+  manual provider-admin evaluation), and planned Security/Remediation tabs
+  over stored rows. `?tab=` deep links from the module pages are honoured.
+  The proven baseline-save and manual-evaluation logic from PR #55-era code
+  is preserved verbatim in behaviour.
+- **Module pages** (`/drift`, `/upgrade`, `/security`, `/remediation` via
+  `app/components/ModuleIndexPage.tsx`): cluster picker + that cluster's real
+  stored module data + deep link into the workspace tab. Security and
+  remediation carry explicit planned-engine notices (Phase 7/8 not started).
+- **Login** (`app/app/login/page.tsx`): professional card; the original
+  server-component diagnostics are preserved exactly — the login route's
+  `?error=not-configured&settings=…` redirect values are filtered through
+  the same six-name allowlist before display, so caller-supplied values are
+  never printed. (An early client-component draft that dropped the
+  `settings` diagnostic was caught in self-review and reverted to the
+  original behaviour before commit.)
+
+Verified: `npm run typecheck`, `npm run test:dashboard` (incl. new metrics
+derivation tests: empty tenant, mixed statuses, version counts, warning
+extraction, malformed summary), `npm run test:auth`, production
+`next build` (12 routes), and HTTP smoke checks of every route against the
+running dev server (all 200; signed-out shells render with branding and the
+fail-closed prompt). Independent diff self-review caught and fixed one
+styling-class bug (`button` → `btn`) before commit. Still not claimed: a
+real-browser signed-in pass (no Docker/Keycloak/PostgreSQL/browser in this
+sandbox — owner machine remains the manual check, as with PR #55) and the
+Phase 4 live harness re-run (unchanged code paths; CI covers it).
