@@ -91,11 +91,11 @@ func podSecurity(spec kubePodSpec) (string, *contract.PodSecurity) {
 	}
 	for _, container := range spec.Containers {
 		converted := contract.PodContainerSecurity{
-		Name:              container.Name,
-		Image:             container.Image,
-		HasReadinessProbe: container.ReadinessProbe != nil,
-		HasLivenessProbe:  container.LivenessProbe != nil,
-		HasStartupProbe:   container.StartupProbe != nil,
+			Name:              container.Name,
+			Image:             container.Image,
+			HasReadinessProbe: container.ReadinessProbe != nil,
+			HasLivenessProbe:  container.LivenessProbe != nil,
+			HasStartupProbe:   container.StartupProbe != nil,
 		}
 		if sc := container.SecurityContext; sc != nil {
 			converted.Privileged = sc.Privileged

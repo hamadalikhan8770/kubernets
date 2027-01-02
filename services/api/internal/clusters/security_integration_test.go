@@ -34,8 +34,8 @@ type securityWireFinding struct {
 	ReopenCount       int             `json:"reopen_count"`
 }
 
-func secBool(v bool) *bool   { return &v }
-func secInt(v int64) *int64  { return &v }
+func secBool(v bool) *bool  { return &v }
+func secInt(v int64) *int64 { return &v }
 
 func secHardenedContainer() contract.PodContainerSecurity {
 	return contract.PodContainerSecurity{
@@ -217,7 +217,7 @@ func TestIntegrationSecurityFindingsLifecycle(t *testing.T) {
 			t.Fatalf("finding after fix = status %q resolved_at %v, want resolved with timestamp", finding.Status, finding.ResolvedAt)
 		}
 		if !finding.ResolvedAt.Equal(base.Add(2 * time.Minute)) {
-			t.Fatalf("resolved_at = %v, want snapshot collection time %v", finding.ResolvedAt, base.Add(2 * time.Minute))
+			t.Fatalf("resolved_at = %v, want snapshot collection time %v", finding.ResolvedAt, base.Add(2*time.Minute))
 		}
 	})
 

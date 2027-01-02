@@ -10,8 +10,8 @@ import (
 	"github.com/hamadalikhan8770/kubernets/services/collector/contract"
 )
 
-func boolPtr(v bool) *bool    { return &v }
-func intPtr(v int64) *int64   { return &v }
+func boolPtr(v bool) *bool  { return &v }
+func intPtr(v int64) *int64 { return &v }
 
 // hardenedContainer is a fully constrained container: every
 // v1 check passes on it.

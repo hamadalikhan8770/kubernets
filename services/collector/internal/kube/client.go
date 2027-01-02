@@ -222,7 +222,7 @@ func (c *Client) Collect(ctx context.Context, collectorVersion string) (Snapshot
 				Metadata struct {
 					Name string `json:"name"`
 				} `json:"metadata"`
-				Spec kubePodSpec `json:"spec"`
+				Spec   kubePodSpec `json:"spec"`
 				Status struct {
 					Phase      string `json:"phase"`
 					Reason     string `json:"reason"`

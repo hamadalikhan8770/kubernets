@@ -392,7 +392,7 @@ func TestCollectExtractsPodSecurityMetadataWithoutSecretValues(t *testing.T) {
 				map[string]any{
 					"metadata": map[string]any{"name": "pod-1"},
 					"spec": map[string]any{
-						"serviceAccountName":         "api-sa",
+						"serviceAccountName":           "api-sa",
 						"automountServiceAccountToken": false,
 						"hostNetwork":                  true,
 						"securityContext": map[string]any{
@@ -404,11 +404,11 @@ func TestCollectExtractsPodSecurityMetadataWithoutSecretValues(t *testing.T) {
 								"name":  "main",
 								"image": "registry.example/api:v1",
 								"securityContext": map[string]any{
-									"privileged":                 true,
-									"runAsUser":                  0,
-									"allowPrivilegeEscalation":   false,
-									"readOnlyRootFilesystem":     true,
-									"capabilities":               map[string]any{"add": []any{"SYS_ADMIN"}},
+									"privileged":               true,
+									"runAsUser":                0,
+									"allowPrivilegeEscalation": false,
+									"readOnlyRootFilesystem":   true,
+									"capabilities":             map[string]any{"add": []any{"SYS_ADMIN"}},
 								},
 								"readinessProbe": map[string]any{"httpGet": map[string]any{"path": "/readyz"}},
 								"resources":      map[string]any{"requests": map[string]any{"cpu": "100m"}},

@@ -121,17 +121,17 @@ func evaluatePod(pod contract.Pod) []Finding {
 		// KSR-PRIV-001: privileged container.
 		if container.Privileged != nil && *container.Privileged {
 			add("KSR-PRIV-001", container.Name, map[string]any{
-			"container":                  container.Name,
-			"privileged":                 true,
-			"allow_privilege_escalation": describeBool(container.AllowPrivilegeEscalation),
+				"container":                  container.Name,
+				"privileged":                 true,
+				"allow_privilege_escalation": describeBool(container.AllowPrivilegeEscalation),
 			})
 		}
 
 		// KSR-CAP-001: dangerous capabilities added.
 		if dangerous := dangerousCapabilities(container.CapabilitiesAdd); len(dangerous) > 0 {
 			add("KSR-CAP-001", container.Name, map[string]any{
-			"container":        container.Name,
-			"capabilities_add": dangerous,
+				"container":        container.Name,
+				"capabilities_add": dangerous,
 			})
 		}
 
@@ -144,27 +144,27 @@ func evaluatePod(pod contract.Pod) []Finding {
 		userConstrained := effectiveUser != nil && *effectiveUser != 0
 		if !nonRootConstrained && !userConstrained {
 			add("KSR-ROOT-001", container.Name, map[string]any{
-			"container":              container.Name,
-			"run_as_non_root":        describeBool(effectiveNonRoot),
-			"run_as_non_root_source": nonRootSource,
-			"run_as_user":            describeInt(effectiveUser),
-			"run_as_user_source":     userSource,
+				"container":              container.Name,
+				"run_as_non_root":        describeBool(effectiveNonRoot),
+				"run_as_non_root_source": nonRootSource,
+				"run_as_user":            describeInt(effectiveUser),
+				"run_as_user_source":     userSource,
 			})
 		}
 
 		// KSR-ESC-001: privilege escalation not disallowed.
 		if container.AllowPrivilegeEscalation == nil || *container.AllowPrivilegeEscalation {
 			add("KSR-ESC-001", container.Name, map[string]any{
-			"container":                  container.Name,
-			"allow_privilege_escalation": describeBool(container.AllowPrivilegeEscalation),
+				"container":                  container.Name,
+				"allow_privilege_escalation": describeBool(container.AllowPrivilegeEscalation),
 			})
 		}
 
 		// KSR-IMG-001: image not pinned by digest.
 		if imageUnpinned(container.Image) {
 			add("KSR-IMG-001", container.Name, map[string]any{
-			"container": container.Name,
-			"image":     container.Image,
+				"container": container.Name,
+				"image":     container.Image,
 			})
 		}
 
