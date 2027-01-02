@@ -64,7 +64,7 @@ const SA_TOKEN_FILE = path.join(WORK, "sa-token");
 const CREDENTIAL_FILE = path.join(ROOT, ".local", "collector", "kubeservice-credential");
 const COLLECTOR_BIN = path.join(WORK, process.platform === "win32" ? "collector-bin.exe" : "collector-bin");
 const HOST_COLLECTOR_VERSION = "phase4-host-e2e";
-const POD_COLLECTOR_VERSION = "0.2.0"; // Chart appVersion
+const POD_COLLECTOR_VERSION = "0.3.0"; // Chart appVersion
 
 const KIND_VERSION = process.env.PHASE4_KIND_VERSION || "v0.33.0";
 const KUBECTL_VERSION = process.env.PHASE4_KUBECTL_VERSION || "v1.38.0";

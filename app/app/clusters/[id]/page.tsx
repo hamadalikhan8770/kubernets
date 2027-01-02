@@ -13,6 +13,7 @@ import {
   loadDashboardJson,
   moduleList,
   parseDriftBaseline,
+  parseSecurityDetails,
 } from "@/lib/dashboard-api";
 import { snapshotInventory, type EffectiveStatus } from "@/lib/dashboard-metrics";
 
@@ -49,11 +50,19 @@ type DriftFinding = {
 
 type SecurityFinding = {
   id: string;
+  check_id: string;
   category: string;
   severity: string;
   title: string;
+  resource_kind: string;
+  resource_namespace: string;
+  resource_name: string;
+  details: unknown;
+  status: string;
   detected_at: string;
+  last_seen_at: string;
   resolved_at: string | null;
+  reopen_count: number;
 };
 
 type RemediationItem = {
@@ -413,6 +422,7 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
   }
 
   const inventory = health?.has_snapshot ? snapshotInventory(health.summary) : null;
+  const securityCapable = health?.has_snapshot === true && health.summary.security_metadata === true;
   const latestUpgrade = upgradeAssessments[0] || null;
   const effective: EffectiveStatus = health?.has_snapshot
     ? (health.status as EffectiveStatus)
@@ -436,7 +446,7 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
             onClick={() => setTab(item.key)}
           >
             {item.label}
-            {item.key === "security" || item.key === "remediation" ? " · planned" : ""}
+            {item.key === "remediation" ? " · planned" : ""}
           </button>
         ))}
       </div>
@@ -783,31 +793,62 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
       {tab === "security" ? (
         <div role="tabpanel" id="panel-security" aria-labelledby="tab-security">
           <div className="alert alert-info" role="note">
-            <p><strong>Planned engine (Phase 7).</strong> Automated security and reliability checks are not yet implemented. This view shows only findings already stored for this cluster; an empty list does not mean the cluster was verified secure.</p>
+            <p><strong>Security &amp; reliability engine.</strong> Findings are evaluated deterministically from collector-reported pod metadata (catalogue 2027-01-02.1): privilege, host namespaces, capabilities, identity constraints, image pinning, probes and resources. Secrets and env values are never collected. An empty list is not a security pass.</p>
           </div>
-          <section className="card" aria-label="Stored security findings">
-            <h2>Stored security findings</h2>
+          <section className="card" aria-label="Security findings">
+            <h2>Security findings</h2>
             {moduleLoading.security ? (
               <div aria-busy="true" aria-label="Loading security findings"><div className="skeleton" style={{ height: 120 }} /></div>
             ) : moduleErrors.security ? (
               <ErrorAlert message={moduleErrors.security} />
             ) : securityFindings.length === 0 ? (
-              <p className="muted">No security findings are stored for this cluster.</p>
+              !health?.has_snapshot ? (
+                <p className="muted">No collector snapshot has been received for this cluster yet, so no security evaluation has run.</p>
+              ) : !securityCapable ? (
+                <p className="muted">The latest collector snapshot does not include pod security metadata, so no security evaluation has run. Absence of findings is not a result — upgrade the collector to enable these checks.</p>
+              ) : (
+                <p className="muted">No findings in the latest evaluation (catalogue 2027-01-02.1). This is not a security pass: the catalogue covers pod securityContext, probes, resources and image pinning only.</p>
+              )
             ) : (
-              <div className="table-wrap"><table className="data">
-                <thead><tr><th scope="col">Title</th><th scope="col">Category</th><th scope="col">Severity</th><th scope="col">Detected</th><th scope="col">Resolved</th></tr></thead>
-                <tbody>
-                  {securityFindings.map((finding) => (
-                    <tr key={finding.id}>
-                      <td>{finding.title}</td>
-                      <td>{finding.category}</td>
-                      <td><SeverityBadge severity={finding.severity} /></td>
-                      <td>{formatDateTime(finding.detected_at)}</td>
-                      <td>{formatDateTime(finding.resolved_at)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table></div>
+              <>
+                {health?.stale ? (
+                  <p className="muted">Latest snapshot is stale (collected {formatDateTime(health.collected_at || health.updated_at)}); findings reflect that evaluation.</p>
+                ) : null}
+                <div className="table-wrap"><table className="data">
+                  <thead><tr><th scope="col">Finding</th><th scope="col">Category</th><th scope="col">Severity</th><th scope="col">Affected resource</th><th scope="col">Status</th><th scope="col">Detected</th><th scope="col">Last seen</th></tr></thead>
+                  <tbody>
+                    {securityFindings.map((finding) => {
+                      const details = parseSecurityDetails(finding.details);
+                      const container = details.evidence.find(([key]) => key === "container")?.[1];
+                      return (
+                        <tr key={finding.id}>
+                          <td>
+                            <div>{finding.title}</div>
+                            {finding.check_id ? <div className="muted small">{finding.check_id}{details.catalogueVersion ? ` · catalogue ${details.catalogueVersion}` : ""}</div> : null}
+                            {details.explanation ? <div className="muted small">{details.explanation}</div> : null}
+                            {details.evidence.length > 0 ? (
+                              <div className="muted small">
+                                {details.evidence.map(([key, value]) => `${key}: ${value}`).join(" · ")}
+                              </div>
+                            ) : null}
+                            {details.guidance ? <div className="muted small"><strong>Guidance:</strong> {details.guidance}</div> : null}
+                          </td>
+                          <td>{finding.category}</td>
+                          <td><SeverityBadge severity={finding.severity} /></td>
+                          <td>
+                            {finding.resource_kind ? `${finding.resource_kind} ` : ""}
+                            {finding.resource_namespace ? `${finding.resource_namespace}/` : ""}{finding.resource_name}
+                            {container ? <div className="muted small">container {container}</div> : null}
+                          </td>
+                          <td>{finding.status}{finding.reopen_count > 0 ? <div className="muted small">reopened {finding.reopen_count}×</div> : null}</td>
+                          <td>{formatDateTime(finding.detected_at)}</td>
+                          <td>{formatDateTime(finding.last_seen_at)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table></div>
+              </>
             )}
           </section>
         </div>

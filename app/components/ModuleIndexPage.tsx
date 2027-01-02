@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import AppShell from "@/components/AppShell";
 import { EmptyState, ErrorAlert, SeverityBadge, formatDateTime } from "@/components/ui";
-import { loadDashboardJson } from "@/lib/dashboard-api";
+import { isSecurityFinding, loadDashboardJson, parseSecurityDetails } from "@/lib/dashboard-api";
 import type { ClusterListItem } from "@/lib/dashboard-metrics";
 
 // Shared index screen for the per-cluster modules. The API exposes
@@ -38,11 +38,19 @@ type UpgradeAssessment = {
 
 type SecurityFinding = {
   id: string;
+  check_id: string;
   category: string;
   severity: string;
   title: string;
+  resource_kind: string;
+  resource_namespace: string;
+  resource_name: string;
+  details: unknown;
+  status: string;
   detected_at: string;
+  last_seen_at: string;
   resolved_at: string | null;
+  reopen_count: number;
 };
 
 type RemediationItem = {
@@ -66,8 +74,7 @@ const COPY: Record<ModuleKey, { title: string; subtitle: string; planned?: strin
   },
   security: {
     title: "Security & reliability",
-    subtitle: "Stored security findings per cluster",
-    planned: "Planned engine (Phase 7): automated security and reliability checks are not yet implemented. This page shows only findings already stored; an empty list does not mean a cluster was verified secure.",
+    subtitle: "Findings from the versioned pod security/reliability catalogue, evaluated from collector-reported metadata",
   },
   remediation: {
     title: "Reports & remediation",
@@ -124,7 +131,13 @@ export default function ModuleIndexPage({ module }: { module: ModuleKey }) {
         if (cancelled) return;
         if (module === "drift") setDrift((payload.drift as DriftFinding[]) || []);
         if (module === "upgrade") setUpgrade((payload.upgrade as UpgradeAssessment[]) || []);
-        if (module === "security") setSecurity((payload.security as SecurityFinding[]) || []);
+        if (module === "security") {
+          const list = payload.security;
+          if (!Array.isArray(list) || !list.every(isSecurityFinding)) {
+            throw new Error("Security data returned an unexpected response shape.");
+          }
+          setSecurity(list as SecurityFinding[]);
+        }
         if (module === "remediation") setRemediation((payload.remediation as RemediationItem[]) || []);
       } catch (cause) {
         if (!cancelled) setError(cause instanceof Error ? cause.message : `${copy.title} data is unavailable.`);
@@ -229,22 +242,42 @@ export default function ModuleIndexPage({ module }: { module: ModuleKey }) {
             </section>
           ) : module === "security" ? (
             <section className="card" aria-label="Security findings">
-              <h2>Stored findings</h2>
+              <h2>Findings</h2>
               {security.length === 0 ? (
-                <p className="muted">No security findings are stored for this cluster.</p>
+                <p className="muted">No security findings are stored for this cluster. If this cluster&apos;s collector does not report pod security metadata, no evaluation has run yet — an empty list is not a security pass.</p>
               ) : (
                 <div className="table-wrap"><table className="data">
-                  <thead><tr><th scope="col">Title</th><th scope="col">Category</th><th scope="col">Severity</th><th scope="col">Detected</th><th scope="col">Resolved</th></tr></thead>
+                  <thead><tr><th scope="col">Finding</th><th scope="col">Category</th><th scope="col">Severity</th><th scope="col">Affected resource</th><th scope="col">Status</th><th scope="col">Detected</th><th scope="col">Last seen</th></tr></thead>
                   <tbody>
-                    {security.map((finding) => (
-                      <tr key={finding.id}>
-                        <td>{finding.title}</td>
-                        <td>{finding.category}</td>
-                        <td><SeverityBadge severity={finding.severity} /></td>
-                        <td>{formatDateTime(finding.detected_at)}</td>
-                        <td>{formatDateTime(finding.resolved_at)}</td>
-                      </tr>
-                    ))}
+                    {security.map((finding) => {
+                      const details = parseSecurityDetails(finding.details);
+                      const container = details.evidence.find(([key]) => key === "container")?.[1];
+                      return (
+                        <tr key={finding.id}>
+                          <td>
+                            <div>{finding.title}</div>
+                            {finding.check_id ? <div className="muted small">{finding.check_id}{details.catalogueVersion ? ` · catalogue ${details.catalogueVersion}` : ""}</div> : null}
+                            {details.explanation ? <div className="muted small">{details.explanation}</div> : null}
+                            {details.evidence.length > 0 ? (
+                              <div className="muted small">
+                                {details.evidence.map(([key, value]) => `${key}: ${value}`).join(" · ")}
+                              </div>
+                            ) : null}
+                            {details.guidance ? <div className="muted small"><strong>Guidance:</strong> {details.guidance}</div> : null}
+                          </td>
+                          <td>{finding.category}</td>
+                          <td><SeverityBadge severity={finding.severity} /></td>
+                          <td>
+                            {finding.resource_kind ? `${finding.resource_kind} ` : ""}
+                            {finding.resource_namespace ? `${finding.resource_namespace}/` : ""}{finding.resource_name}
+                            {container ? <div className="muted small">container {container}</div> : null}
+                          </td>
+                          <td>{finding.status}{finding.reopen_count > 0 ? <div className="muted small">reopened {finding.reopen_count}×</div> : null}</td>
+                          <td>{formatDateTime(finding.detected_at)}</td>
+                          <td>{formatDateTime(finding.last_seen_at)}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table></div>
               )}
