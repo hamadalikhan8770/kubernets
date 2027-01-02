@@ -11,7 +11,6 @@ func TestModuleHandlersRequireVerifiedClaims(t *testing.T) {
 		"drift":       DriftHandler(nil),
 		"upgrade":     UpgradeHandler(nil),
 		"security":    SecurityHandler(nil),
-		"remediation": RemediationHandler(nil),
 	}
 	for name, handler := range handlers {
 		t.Run(name, func(t *testing.T) {

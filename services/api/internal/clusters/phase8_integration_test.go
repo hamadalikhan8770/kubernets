@@ -19,6 +19,7 @@ import (
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/authz"
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/remediation"
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/reports"
+	"github.com/hamadalikhan8770/kubernets/services/api/internal/tenanttx"
 )
 
 func phase8Mux(fixture *clFixture, db *sql.DB, svc *reports.Service) *http.ServeMux {
@@ -114,6 +115,30 @@ func TestIntegrationPhase8ReportsAndRemediation(t *testing.T) {
 	if err := super.QueryRow(`SELECT id::text FROM security_findings WHERE cluster_id = $1`, clClusterAlpha).Scan(&findingID); err != nil {
 		t.Fatalf("fetch security finding id: %v", err)
 	}
+
+	// Diagnostic: surface the exact write-path error (scope /
+	// actor / audit) instead of a generic 503 if any component
+	// regresses. Also proves the audit definer works end to end.
+	t.Run("diagnose write path components", func(t *testing.T) {
+		opClaims := &auth.Claims{Subject: "cl-operator-p1", ProviderID: clProvider1, Role: "provider_operator"}
+		err := tenanttx.WithTx(context.Background(), db, opClaims, func(tx *sql.Tx) error {
+			scope, err := reports.ClusterScope(tx, clClusterAlpha)
+			if err != nil {
+				return fmt.Errorf("scope: %w", err)
+			}
+			actor, err := reports.ActorFor(tx, clProvider1, "cl-operator-p1")
+			if err != nil {
+				return fmt.Errorf("actor: %w", err)
+			}
+			if err := reports.WriteAudit(tx, scope, actor, "report.generated", "report", clClusterAlpha, map[string]any{"diag": true}); err != nil {
+				return fmt.Errorf("audit: %w", err)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("write-path diagnostic: %v", err)
+		}
+	})
 
 	alphaReports := "/api/v1/clusters/" + clClusterAlpha + "/reports"
 
