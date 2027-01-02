@@ -6,7 +6,10 @@ import assert from "node:assert/strict";
 import {
   describeDashboardError,
   fetchClusterHealth,
+  isHealthView,
   loadDashboardJson,
+  moduleList,
+  parseDriftBaseline,
 } from "../lib/dashboard-api.ts";
 
 function fakeFetch({ status = 200, body = null, throwError = false }) {
@@ -140,6 +143,62 @@ assert.match(hBadJson.message, /cluster health/i);
 
 console.log("Dashboard health-result classification tests: PASS");
 
+// --- health response validation (PR #58 final review) ---
+// HTTP 200 with a malformed body is invalid-response — never a
+// successful no-snapshot. In particular {}, a missing has_snapshot,
+// and "false"/1 must not classify as no-snapshot.
+const validHealthBase = {
+  cluster_id: "c1", name: "alpha", status: "unknown",
+  collected_at: null, has_snapshot: false, stale: false,
+  schema_version: null, collector_version: null, summary: {},
+};
+const missingHasSnapshot = { ...validHealthBase };
+delete missingHasSnapshot.has_snapshot;
+const missingClusterId = { ...validHealthBase };
+delete missingClusterId.cluster_id;
+
+assert.equal(isHealthView(validHealthBase), true, "valid no-snapshot body passes");
+assert.equal(isHealthView({ ...validHealthBase, has_snapshot: true, collected_at: "2026-12-31T10:00:00Z", summary: { nodes: [] } }), true, "valid snapshot body passes");
+assert.equal(isHealthView({ ...validHealthBase, updated_at: "2026-12-31T10:00:00Z" }), true, "optional updated_at string passes");
+assert.equal(isHealthView({}), false, "empty object is not a health view");
+assert.equal(isHealthView(null), false);
+assert.equal(isHealthView([]), false);
+assert.equal(isHealthView("health"), false);
+assert.equal(isHealthView(missingHasSnapshot), false, "missing has_snapshot");
+assert.equal(isHealthView({ ...validHealthBase, has_snapshot: "false" }), false, 'has_snapshot "false" string');
+assert.equal(isHealthView({ ...validHealthBase, has_snapshot: "true" }), false);
+assert.equal(isHealthView({ ...validHealthBase, has_snapshot: 1 }), false, "has_snapshot number");
+assert.equal(isHealthView({ ...validHealthBase, has_snapshot: 0 }), false, "has_snapshot 0 must not read as false");
+assert.equal(isHealthView(missingClusterId), false, "missing cluster_id");
+assert.equal(isHealthView({ ...validHealthBase, name: null }), false);
+assert.equal(isHealthView({ ...validHealthBase, status: 42 }), false);
+assert.equal(isHealthView({ ...validHealthBase, stale: "no" }), false);
+assert.equal(isHealthView({ ...validHealthBase, collected_at: 123 }), false);
+assert.equal(isHealthView({ ...validHealthBase, schema_version: "1" }), false);
+assert.equal(isHealthView({ ...validHealthBase, collector_version: false }), false);
+assert.equal(isHealthView({ ...validHealthBase, summary: [] }), false, "summary array");
+assert.equal(isHealthView({ ...validHealthBase, summary: null }), false);
+assert.equal(isHealthView({ ...validHealthBase, updated_at: 42 }), false, "present-but-mistyped updated_at");
+
+const invEmpty = await fetchClusterHealth("c1", fakeFetch({ body: {} }));
+assert.equal(invEmpty.kind, "invalid-response", "HTTP 200 {} is invalid, not no-snapshot");
+assert.match(invEmpty.message, /invalid/i);
+assert.match(invEmpty.message, /health/i);
+
+const invMissing = await fetchClusterHealth("c1", fakeFetch({ body: missingHasSnapshot }));
+assert.equal(invMissing.kind, "invalid-response");
+
+const invStringFalse = await fetchClusterHealth("c1", fakeFetch({ body: { ...validHealthBase, has_snapshot: "false" } }));
+assert.equal(invStringFalse.kind, "invalid-response", '"false" must never classify as no-snapshot');
+
+const invNumber = await fetchClusterHealth("c1", fakeFetch({ body: { ...validHealthBase, has_snapshot: 0 } }));
+assert.equal(invNumber.kind, "invalid-response");
+
+const stillValidNone = await fetchClusterHealth("c1", fakeFetch({ body: validHealthBase }));
+assert.equal(stillValidNone.kind, "no-snapshot", "genuinely valid no-snapshot body still classifies as no-snapshot");
+
+console.log("Dashboard health response-validation tests: PASS");
+
 // --- module-section isolation (PR #58 review, Issue 2) ---
 // Per-section loads on the cluster workspace use the "module"
 // context and resolve independently: one section's 503 is an error
@@ -166,6 +225,52 @@ assert.equal(moduleNetwork.status, "error");
 assert.equal(moduleNetwork.httpStatus, null);
 
 console.log("Dashboard module-section isolation tests: PASS");
+
+// --- module response validation (PR #58 final review) ---
+// Missing/mistyped list fields are invalid (null) so the section
+// shows an error — never a silently empty findings list. A genuine
+// empty array stays valid-empty.
+assert.deepEqual(moduleList({ drift: [] }, "drift"), [], "valid empty array is genuinely empty");
+assert.deepEqual(moduleList({ drift: [{ id: "f1" }] }, "drift"), [{ id: "f1" }]);
+assert.equal(moduleList({}, "drift"), null, "missing array field");
+assert.equal(moduleList({ drift: "nope" }, "drift"), null, "string is not an array");
+assert.equal(moduleList({ drift: {} }, "drift"), null, "object is not an array");
+assert.equal(moduleList({ drift: 42 }, "drift"), null);
+assert.equal(moduleList({ drift: null }, "drift"), null);
+assert.equal(moduleList({ drift: [1, 2] }, "drift"), null, "non-object elements");
+assert.equal(moduleList({ drift: [null] }, "drift"), null);
+assert.equal(moduleList({ drift: [["nested"]] }, "drift"), null, "array element is not a record");
+assert.equal(moduleList(null, "drift"), null);
+assert.equal(moduleList([], "drift"), null);
+assert.equal(moduleList("payload", "drift"), null);
+assert.equal(moduleList({ upgrade: [] }, "drift"), null, "wrong key present, required key missing");
+assert.deepEqual(moduleList({ upgrade: [] }, "upgrade"), []);
+
+// Baseline payload: { baseline: null } is valid-empty ("no baseline
+// active"); anything missing/mistyped must fail validation so the
+// section shows an error instead.
+assert.deepEqual(parseDriftBaseline({ baseline: null }), { ok: true, baseline: null });
+const goodBaseline = parseDriftBaseline({
+  baseline: {
+    id: "b1", revision: 2, created_at: "2026-12-31T00:00:00Z",
+    deployments: [{ namespace: "default", name: "web", replicas: 3 }],
+  },
+});
+assert.equal(goodBaseline.ok, true);
+assert.equal(goodBaseline.baseline.revision, 2);
+assert.equal(goodBaseline.baseline.deployments.length, 1);
+assert.equal(parseDriftBaseline({}).ok, false, "missing baseline field");
+assert.equal(parseDriftBaseline(null).ok, false);
+assert.equal(parseDriftBaseline({ baseline: "none" }).ok, false);
+assert.equal(parseDriftBaseline({ baseline: 42 }).ok, false);
+assert.equal(parseDriftBaseline({ baseline: { id: "b1", revision: 2, created_at: "t" } }).ok, false, "missing deployments");
+assert.equal(parseDriftBaseline({ baseline: { id: "b1", revision: 2, created_at: "t", deployments: {} } }).ok, false);
+assert.equal(parseDriftBaseline({ baseline: { id: "b1", revision: "2", created_at: "t", deployments: [] } }).ok, false, "revision must be a number");
+assert.equal(parseDriftBaseline({ baseline: { id: 7, revision: 2, created_at: "t", deployments: [] } }).ok, false);
+assert.equal(parseDriftBaseline({ baseline: { id: "b1", revision: 2, created_at: "t", deployments: [{ namespace: "default", name: "web" }] } }).ok, false, "deployment missing replicas");
+assert.equal(parseDriftBaseline({ baseline: { id: "b1", revision: 2, created_at: "t", deployments: [{ namespace: "default", name: "web", replicas: "3" }] } }).ok, false);
+
+console.log("Dashboard module response-validation tests: PASS");
 
 // --- dashboard-metrics derivations (Phase 3) ---
 // Only real API shapes are summarized: no snapshot is ever healthy,
@@ -279,6 +384,7 @@ const regressionClusters = [
   { id: "r3", name: "http-503", kube_version: "v1.34.0", region: "x", status: "active" },
   { id: "r4", name: "network-down", kube_version: "v1.34.0", region: "x", status: "degraded" },
   { id: "r5", name: "unauthorized", kube_version: "v1.34.0", region: "x", status: "active" },
+  { id: "r6", name: "invalid-body", kube_version: "v1.34.0", region: "x", status: "enrolling" },
 ];
 const regressionResults = {
   r1: { kind: "snapshot", health: { cluster_id: "r1", name: "with-snapshot", status: "healthy", collected_at: "2026-12-31T10:00:00Z", has_snapshot: true, stale: false, schema_version: 1, collector_version: "0.2.0", summary: {} } },
@@ -286,18 +392,20 @@ const regressionResults = {
   r3: { kind: "http-error", httpStatus: 503, message: "Cluster health is unavailable right now. Your sign-in is still valid; reload to try again." },
   r4: { kind: "network-error", message: "Could not reach the API to load cluster health. Your sign-in is still valid; reload to try again." },
   r5: { kind: "http-error", httpStatus: 401, message: "Your session is missing or has expired, so cluster health could not be loaded. Sign in again." },
+  r6: { kind: "invalid-response", message: "The API returned an invalid health response (missing or mistyped fields), so this cluster's health is unavailable. Reload to try again." },
 };
 const regression = summarizeOverview(regressionClusters, regressionResults);
-assert.equal(regression.total, 5);
+assert.equal(regression.total, 6);
 assert.equal(regression.healthy, 1);
 assert.equal(regression.awaitingCollector, 1, "only the successful no-snapshot response awaits collection");
-assert.equal(regression.unavailable, 3, "HTTP and network failures are unavailable, not awaiting");
+assert.equal(regression.unavailable, 4, "HTTP, network and invalid-response failures are unavailable, not awaiting");
 assert.equal(regression.unknown, 1, "the never-collected cluster is unknown");
 assert.equal(regression.degraded, 0, "registered degraded status must not leak through a failed health load");
 assert.equal(regression.unreachable, 0);
 assert.equal(effectiveStatus(regressionClusters[2], regressionResults.r3), "unavailable");
 assert.equal(effectiveStatus(regressionClusters[3], regressionResults.r4), "unavailable");
 assert.equal(effectiveStatus(regressionClusters[4], regressionResults.r5), "unavailable");
+assert.equal(effectiveStatus(regressionClusters[5], regressionResults.r6), "unavailable", "invalid response is unavailable, never unknown/awaiting");
 
 console.log("Dashboard metrics derivation tests: PASS");
 console.log("Dashboard unavailable-health regression tests: PASS");

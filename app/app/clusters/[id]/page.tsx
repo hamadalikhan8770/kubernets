@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import AppShell from "@/components/AppShell";
 import { ErrorAlert, SeverityBadge, StaleBadge, StatusBadge, formatDateTime } from "@/components/ui";
-import { fetchClusterHealth, loadDashboardJson } from "@/lib/dashboard-api";
+import { fetchClusterHealth, loadDashboardJson, moduleList, parseDriftBaseline } from "@/lib/dashboard-api";
 import { snapshotInventory, type EffectiveStatus } from "@/lib/dashboard-metrics";
 
 type Health = {
@@ -100,6 +100,13 @@ type TabKey = "overview" | "drift" | "upgrade" | "security" | "remediation";
 // Independently loaded sections. Each has its own loading and error
 // state so one failing request never hides another section's data.
 type ModuleKey = "health" | "drift" | "upgrade" | "security" | "remediation" | "baseline";
+
+const SECTION_LABELS: Record<"drift" | "upgrade" | "security" | "remediation", string> = {
+  drift: "Drift findings",
+  upgrade: "Upgrade assessments",
+  security: "Security findings",
+  remediation: "Remediation items",
+};
 
 const TABS: { key: TabKey; label: string }[] = [
   { key: "overview", label: "Overview" },
@@ -245,12 +252,14 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
       markLoading("health", true);
       const result = await fetchClusterHealth(id);
       if (cancelled) return;
-      if (result.kind === "http-error" || result.kind === "network-error") {
-        markError("health", result.message);
+      if (result.kind === "snapshot" || result.kind === "no-snapshot") {
+        setHealth(result.health as unknown as Health);
+        markLoading("health", false);
         return;
       }
-      setHealth(result.health as unknown as Health);
-      markLoading("health", false);
+      // http-error / network-error / invalid-response: section error,
+      // never an empty-looking "no snapshot" state.
+      markError("health", result.message);
     }
 
     async function loadList<T>(
@@ -258,28 +267,41 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
       apply: (items: T[]) => void,
     ) {
       markLoading(key, true);
-      const result = await loadDashboardJson<Record<string, unknown>>(`${base}/${key}`, "module");
+      const result = await loadDashboardJson<unknown>(`${base}/${key}`, "module");
       if (cancelled) return;
       if (result.status === "error") {
         markError(key, result.message);
         return;
       }
-      apply((result.data[key] as T[]) || []);
+      // Runtime-validate the payload: a missing/mistyped list field
+      // is a section error, never a silently empty findings list. A
+      // genuine empty array still validates and renders as empty.
+      const items = moduleList<T>(result.data, key);
+      if (items === null) {
+        markError(key, `${SECTION_LABELS[key]} could not be loaded: the API returned an incomplete or malformed response.`);
+        return;
+      }
+      apply(items);
       markLoading(key, false);
     }
 
     async function loadBaseline() {
       markLoading("baseline", true);
-      const result = await loadDashboardJson<{ baseline: DriftBaseline | null }>(
-        `${base}/drift-baselines`,
-        "module",
-      );
+      const result = await loadDashboardJson<unknown>(`${base}/drift-baselines`, "module");
       if (cancelled) return;
       if (result.status === "error") {
         markError("baseline", result.message);
         return;
       }
-      setBaseline(result.data.baseline);
+      // Validate before trusting: a missing/mistyped baseline field
+      // is a section error, not "no baseline is active". A genuine
+      // { baseline: null } still parses as no baseline.
+      const parsed = parseDriftBaseline(result.data);
+      if (!parsed.ok) {
+        markError("baseline", "Drift baseline could not be loaded: the API returned an incomplete or malformed response.");
+        return;
+      }
+      setBaseline(parsed.baseline as unknown as DriftBaseline | null);
       markLoading("baseline", false);
     }
 

@@ -244,3 +244,42 @@ build (12 routes), HTTP smoke checks. Still not claimed: component
 classification is unit-tested and the wiring typechecked, built, and
 covered by CI's full-stack OIDC + Phase 4 live e2e jobs).
 Not merged until CI on the updated PR head is green.
+
+## 8. Final review correction: runtime response validation (2027-01-02)
+
+The last pre-merge weakness: API JSON was trusted after parsing.
+`fetchClusterHealth` read `has_snapshot` by truthiness, so a 200
+with `{}` (or `"false"`, or `1`) classified as a successful
+no-snapshot; the cluster workspace turned missing/mistyped module
+fields into empty lists. Fixed with runtime validators, all applied
+before any field is trusted:
+
+- **Health** (`app/lib/dashboard-api.ts`): `isHealthView()` requires
+  every `HealthView` field present with the right type
+  (`has_snapshot`/`stale` real booleans; nullable string/number
+  fields nullable; `summary` a record; optional `updated_at` typed
+  when present). A 200 failing validation yields the new distinct
+  `invalid-response` `HealthResult` kind — never no-snapshot.
+  Metrics map it to `unavailable` (Health unavailable in the UI,
+  counted as unavailable, never awaiting, never healthy).
+- **Modules** (cluster workspace): `moduleList()` requires the
+  payload to be an object whose named field is an array of objects;
+  `parseDriftBaseline()` requires `{baseline}` present and either
+  `null` (valid "no baseline") or structurally sound
+  (id/created_at strings, finite numeric revision, deployments with
+  string namespace/name and numeric replicas). Violations mark only
+  that section's error state — genuine empty arrays/`null` baselines
+  still render as genuinely empty. Panel isolation from §7 is
+  preserved; health load success is now the positive branch, so any
+  future error kind also lands in the section error.
+- **Tests**: HTTP 200 `{}`, missing `has_snapshot`, string/number
+  `has_snapshot`, every required field mistyped, missing module
+  arrays, wrong-typed arrays/elements, malformed baselines — plus
+  valid-empty guards (valid no-snapshot body, empty arrays,
+  `{baseline: null}`) and an `invalid-response` cluster in the
+  counting regression (unavailable, not awaiting).
+
+Verified: `typecheck`, `test:dashboard` (7 PASS lines),
+`test:auth`, production build, route smoke checks, independent diff
+inspection. No auth/RBAC/BFF/RLS changes. Not merged; CI on the new
+head must be green first.

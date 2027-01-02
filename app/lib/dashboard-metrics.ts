@@ -42,11 +42,15 @@ export type HealthView = {
 // Successful response where the collector has never reported.
 // The API answered with an HTTP error (unauthorized, forbidden, 5xx).
 // The request never completed (network/DNS/connection failure).
+// HTTP 200 whose body failed runtime validation (missing/mistyped
+// fields). Distinct from no-snapshot: the API answered, but its
+// answer cannot be trusted as health data.
 export type HealthResult =
   | { kind: "snapshot"; health: HealthView }
   | { kind: "no-snapshot"; health: HealthView }
   | { kind: "http-error"; httpStatus: number; message: string }
-  | { kind: "network-error"; message: string };
+  | { kind: "network-error"; message: string }
+  | { kind: "invalid-response"; message: string };
 
 export type EffectiveStatus = "healthy" | "degraded" | "unknown" | "unreachable" | "unavailable";
 
@@ -128,8 +132,9 @@ function asNumber(value: unknown): number {
 // - no-snapshot: the registered cluster status is mapped
 //   conservatively (active-but-never-collected is "unknown", never
 //   "healthy").
-// - http-error / network-error: "unavailable" — health information
-//   could not be retrieved, so nothing about the cluster's health is
+// - http-error / network-error / invalid-response: "unavailable" —
+//   health information could not be retrieved (or the response could
+//   not be validated), so nothing about the cluster's health is
 //   claimed, whatever the registered record says.
 // - null/undefined (not yet loaded): "unknown" (conservative;
 //   loading states hide badges anyway).
@@ -138,7 +143,7 @@ export function effectiveStatus(
   result: HealthResult | null | undefined,
 ): EffectiveStatus {
   if (!result) return "unknown";
-  if (result.kind === "http-error" || result.kind === "network-error") {
+  if (result.kind === "http-error" || result.kind === "network-error" || result.kind === "invalid-response") {
     return "unavailable";
   }
   if (result.kind === "snapshot") {
