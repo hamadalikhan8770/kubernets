@@ -179,7 +179,7 @@ CREATE FUNCTION append_audit_event(
     p_actor_email text,
     p_action text,
     p_target_type text,
-    p_target_id text,
+    p_target_id uuid,
     p_metadata jsonb
 )
 RETURNS void
@@ -203,8 +203,8 @@ BEGIN
             COALESCE(p_metadata, '{}'::jsonb));
 END $$;
 
-REVOKE ALL ON FUNCTION append_audit_event(uuid, uuid, uuid, text, text, text, text, jsonb) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION append_audit_event(uuid, uuid, uuid, text, text, text, text, jsonb)
+REVOKE ALL ON FUNCTION append_audit_event(uuid, uuid, uuid, text, text, text, uuid, jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION append_audit_event(uuid, uuid, uuid, text, text, text, uuid, jsonb)
     TO kubeservice_app, kubeservice_viewer;
 
 -- ------------------------------------------------------------------
