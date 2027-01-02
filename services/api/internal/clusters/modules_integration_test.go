@@ -14,6 +14,7 @@ import (
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/authz"
 	clusterhealth "github.com/hamadalikhan8770/kubernets/services/api/internal/health"
 	"github.com/hamadalikhan8770/kubernets/services/api/internal/modules"
+	"github.com/hamadalikhan8770/kubernets/services/api/internal/remediation"
 )
 
 func TestIntegrationHealthAndModuleRoutesEnforceFreshnessAndTenantScope(t *testing.T) {
@@ -73,7 +74,9 @@ func TestIntegrationHealthAndModuleRoutesEnforceFreshnessAndTenantScope(t *testi
 	register("GET /api/v1/clusters/{id}/drift", modules.DriftHandler(db))
 	register("GET /api/v1/clusters/{id}/upgrade", modules.UpgradeHandler(db))
 	register("GET /api/v1/clusters/{id}/security", modules.SecurityHandler(db))
-	register("GET /api/v1/clusters/{id}/remediation", modules.RemediationHandler(db))
+	// Phase 8: the remediation list moved to the lifecycle-aware
+	// handler ({items} envelope, 404 outside tenant scope).
+	register("GET /api/v1/clusters/{id}/remediation", remediation.ListHandler(db))
 
 	admin := fixture.token(t, "cl-admin-p1", clProvider1, "", "provider_admin")
 	viewer := fixture.token(t, "cl-viewer-c1a", clProvider1, clCustomer1a, "customer_viewer")
@@ -143,7 +146,6 @@ func TestIntegrationHealthAndModuleRoutesEnforceFreshnessAndTenantScope(t *testi
 			{name: "drift", key: "drift"},
 			{name: "upgrade", key: "upgrade"},
 			{name: "security", key: "security"},
-			{name: "remediation", key: "remediation"},
 		} {
 			t.Run(route.name, func(t *testing.T) {
 				path := "/api/v1/clusters/" + clClusterAlpha + "/" + route.name
@@ -155,6 +157,20 @@ func TestIntegrationHealthAndModuleRoutesEnforceFreshnessAndTenantScope(t *testi
 				otherProviderPath := "/api/v1/clusters/" + clClusterGamma + "/" + route.name
 				assertModuleCount(t, mux, admin, otherProviderPath, route.key, 0)
 			})
+		}
+	})
+
+	t.Run("remediation list obeys tenant scope with 404 semantics", func(t *testing.T) {
+		alphaRem := "/api/v1/clusters/" + clClusterAlpha + "/remediation"
+		assertModuleCount(t, mux, admin, alphaRem, "items", 1)
+		assertModuleCount(t, mux, viewer, alphaRem, "items", 1)
+		// Sibling-customer and cross-provider clusters are 404,
+		// never an empty list that could look like "no items".
+		if rec := clDoModuleRoute(t, mux, viewer, "/api/v1/clusters/"+clClusterBeta+"/remediation"); rec.Code != http.StatusNotFound {
+			t.Fatalf("sibling remediation list = %d, want 404: %s", rec.Code, rec.Body.String())
+		}
+		if rec := clDoModuleRoute(t, mux, admin, "/api/v1/clusters/"+clClusterGamma+"/remediation"); rec.Code != http.StatusNotFound {
+			t.Fatalf("cross-provider remediation list = %d, want 404: %s", rec.Code, rec.Body.String())
 		}
 	})
 

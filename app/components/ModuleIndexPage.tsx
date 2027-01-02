@@ -13,7 +13,7 @@ import type { ClusterListItem } from "@/lib/dashboard-metrics";
 // deep link into the cluster workspace tab. Nothing is aggregated
 // beyond what the selected cluster's endpoint actually returns.
 
-export type ModuleKey = "drift" | "upgrade" | "security" | "remediation";
+export type ModuleKey = "drift" | "upgrade" | "security";
 
 type DriftFinding = {
   id: string;
@@ -53,16 +53,6 @@ type SecurityFinding = {
   reopen_count: number;
 };
 
-type RemediationItem = {
-  id: string;
-  title: string;
-  description: string;
-  priority: string;
-  status: string;
-  created_at: string;
-  resolved_at: string | null;
-};
-
 const COPY: Record<ModuleKey, { title: string; subtitle: string; planned?: string }> = {
   drift: {
     title: "Configuration drift",
@@ -76,11 +66,6 @@ const COPY: Record<ModuleKey, { title: string; subtitle: string; planned?: strin
     title: "Security & reliability",
     subtitle: "Findings from the versioned pod security/reliability catalogue, evaluated from collector-reported metadata",
   },
-  remediation: {
-    title: "Reports & remediation",
-    subtitle: "Stored remediation items per cluster",
-    planned: "Planned engine (Phase 8): customer reports and remediation tracking are not yet implemented as an automated workflow. This page shows only items already stored.",
-  },
 };
 
 export default function ModuleIndexPage({ module }: { module: ModuleKey }) {
@@ -90,7 +75,6 @@ export default function ModuleIndexPage({ module }: { module: ModuleKey }) {
   const [drift, setDrift] = useState<DriftFinding[]>([]);
   const [upgrade, setUpgrade] = useState<UpgradeAssessment[]>([]);
   const [security, setSecurity] = useState<SecurityFinding[]>([]);
-  const [remediation, setRemediation] = useState<RemediationItem[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [moduleLoading, setModuleLoading] = useState(false);
@@ -138,7 +122,6 @@ export default function ModuleIndexPage({ module }: { module: ModuleKey }) {
           }
           setSecurity(list as SecurityFinding[]);
         }
-        if (module === "remediation") setRemediation((payload.remediation as RemediationItem[]) || []);
       } catch (cause) {
         if (!cancelled) setError(cause instanceof Error ? cause.message : `${copy.title} data is unavailable.`);
       } finally {
@@ -282,32 +265,7 @@ export default function ModuleIndexPage({ module }: { module: ModuleKey }) {
                 </table></div>
               )}
             </section>
-          ) : (
-            <section className="card" aria-label="Remediation items">
-              <h2>Stored items</h2>
-              {remediation.length === 0 ? (
-                <p className="muted">No remediation items are stored for this cluster.</p>
-              ) : (
-                <div className="table-wrap"><table className="data">
-                  <thead><tr><th scope="col">Title</th><th scope="col">Priority</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Resolved</th></tr></thead>
-                  <tbody>
-                    {remediation.map((item) => (
-                      <tr key={item.id}>
-                        <td>
-                          <div>{item.title}</div>
-                          {item.description ? <div className="muted small">{item.description}</div> : null}
-                        </td>
-                        <td><SeverityBadge severity={item.priority} /></td>
-                        <td>{item.status}</td>
-                        <td>{formatDateTime(item.created_at)}</td>
-                        <td>{formatDateTime(item.resolved_at)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table></div>
-              )}
-            </section>
-          )}
+          ) : null}
         </>
       )}
     </AppShell>

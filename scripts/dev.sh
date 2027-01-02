@@ -233,6 +233,10 @@ if [ "$SKIP_MIGRATIONS" -eq 0 ] && [ "$PG_READY" -eq 1 ]; then
       if [ "$SECURITY_SCHEMA" = "yes" ] && [ -f db/migrations/000013_security_findings_lifecycle.up.sql ]; then
         psql_admin "INSERT INTO public.local_dev_schema_migrations (version) VALUES ('000013_security_findings_lifecycle') ON CONFLICT (version) DO NOTHING;" >/dev/null
       fi
+      REPORTS_SCHEMA="$(psql_admin "SELECT CASE WHEN to_regclass('public.reports') IS NOT NULL AND to_regclass('public.remediation_events') IS NOT NULL AND to_regclass('public.report_schedules') IS NOT NULL AND to_regclass('public.notification_outbox') IS NOT NULL AND (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'remediation_items' AND column_name IN ('created_by_user_id', 'assignee_user_id', 'due_at')) = 3 THEN 'yes' ELSE 'no' END;")"
+      if [ "$REPORTS_SCHEMA" = "yes" ] && [ -f db/migrations/000014_reports_remediation.up.sql ]; then
+        psql_admin "INSERT INTO public.local_dev_schema_migrations (version) VALUES ('000014_reports_remediation') ON CONFLICT (version) DO NOTHING;" >/dev/null
+      fi
     fi
     APPLIED=0; SKIPPED=0
     for f in $(ls db/migrations/*.up.sql | sort); do

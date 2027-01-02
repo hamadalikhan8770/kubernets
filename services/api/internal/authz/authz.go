@@ -188,3 +188,41 @@ func writeError(w http.ResponseWriter, status int, code string) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 }
+
+// HasAnyPermission reports whether the verified claims carry at
+// least one of the given permissions. Phase 8 write workflows
+// (report generation, remediation tracking) accept
+// data.write (operator) or provider.administer (admin): the
+// operator runs them day to day and the admin may also act,
+// while customer_viewer holds neither and stays read-only. It
+// fails closed exactly like HasPermission.
+func HasAnyPermission(claims *auth.Claims, permissions ...Permission) bool {
+	for _, permission := range permissions {
+		if HasPermission(claims, permission) {
+			return true
+		}
+	}
+	return false
+}
+
+// RequireAny is Require for a set of alternative permissions:
+// the request is admitted when the verified identity carries
+// at least one of them. Responses stay generic (401 when no
+// verified claims, 403 otherwise) and reveal nothing about
+// which permission was required.
+func RequireAny(permissions ...Permission) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims, ok := auth.ClaimsFromContext(r.Context())
+			if !ok {
+				writeError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			if !HasAnyPermission(claims, permissions...) {
+				writeError(w, http.StatusForbidden, "forbidden")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}

@@ -64,18 +64,6 @@ type Finding struct {
 	ReopenCount       int             `json:"reopen_count"`
 }
 
-type Remediation struct {
-	ID          string     `json:"id"`
-	Title       string     `json:"title"`
-	Description string     `json:"description"`
-	Priority    string     `json:"priority"`
-	Status      string     `json:"status"`
-	SourceType  *string    `json:"source_type"`
-	SourceID    *string    `json:"source_id"`
-	CreatedAt   time.Time  `json:"created_at"`
-	ResolvedAt  *time.Time `json:"resolved_at"`
-}
-
 func DriftHandler(db *sql.DB) http.Handler {
 	return listHandler(db, "drift",
 		`SELECT id::text, resource_kind, resource_namespace, resource_name, severity,
@@ -187,38 +175,6 @@ func SecurityHandler(db *sql.DB) http.Handler {
 					return nil, err
 				}
 				item.Details = details
-				if resolved.Valid {
-					item.ResolvedAt = &resolved.Time
-				}
-				items = append(items, item)
-			}
-			return items, rows.Err()
-		})
-}
-
-func RemediationHandler(db *sql.DB) http.Handler {
-	return listHandler(db, "remediation",
-		`SELECT id::text, title, description, priority, status, source_type, source_id::text,
-		        created_at, resolved_at
-		   FROM remediation_items
-		  WHERE cluster_id = $1
-		  ORDER BY created_at DESC, id`, func(rows *sql.Rows) (any, error) {
-			items := []Remediation{}
-			for rows.Next() {
-				var item Remediation
-				var sourceType sql.NullString
-				var sourceID sql.NullString
-				var resolved sql.NullTime
-				if err := rows.Scan(&item.ID, &item.Title, &item.Description, &item.Priority,
-					&item.Status, &sourceType, &sourceID, &item.CreatedAt, &resolved); err != nil {
-					return nil, err
-				}
-				if sourceType.Valid {
-					item.SourceType = &sourceType.String
-				}
-				if sourceID.Valid {
-					item.SourceID = &sourceID.String
-				}
 				if resolved.Valid {
 					item.ResolvedAt = &resolved.Time
 				}

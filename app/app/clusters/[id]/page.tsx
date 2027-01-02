@@ -4,10 +4,12 @@ import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import AppShell from "@/components/AppShell";
 import { ErrorAlert, SeverityBadge, StaleBadge, StatusBadge, formatDateTime } from "@/components/ui";
+import RemediationWorkspace from "@/components/RemediationWorkspace";
+import ReportsWorkspace from "@/components/ReportsWorkspace";
 import {
+  canWritePhase8,
   fetchClusterHealth,
   isDriftFinding,
-  isRemediationItem,
   isSecurityFinding,
   isUpgradeAssessment,
   loadDashboardJson,
@@ -65,16 +67,6 @@ type SecurityFinding = {
   reopen_count: number;
 };
 
-type RemediationItem = {
-  id: string;
-  title: string;
-  description: string;
-  priority: string;
-  status: string;
-  created_at: string;
-  resolved_at: string | null;
-};
-
 type DriftBaseline = {
   id: string;
   revision: number;
@@ -113,7 +105,7 @@ type UpgradeAssessment = {
   stale?: boolean;
 };
 
-type TabKey = "overview" | "drift" | "upgrade" | "security" | "remediation";
+type TabKey = "overview" | "drift" | "upgrade" | "security" | "remediation" | "reports";
 
 // Independently loaded sections. Each has its own loading and error
 // state so one failing request never hides another section's data.
@@ -132,6 +124,7 @@ const TABS: { key: TabKey; label: string }[] = [
   { key: "upgrade", label: "Upgrade readiness" },
   { key: "security", label: "Security" },
   { key: "remediation", label: "Remediation" },
+  { key: "reports", label: "Reports" },
 ];
 
 function upgradeFindingText(finding: UpgradeFinding): string {
@@ -230,9 +223,9 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
   });
   const [driftFindings, setDriftFindings] = useState<DriftFinding[]>([]);
   const [securityFindings, setSecurityFindings] = useState<SecurityFinding[]>([]);
-  const [remediationItems, setRemediationItems] = useState<RemediationItem[]>([]);
   const [baseline, setBaseline] = useState<DriftBaseline | null>(null);
   const [isProviderAdmin, setIsProviderAdmin] = useState(false);
+  const [signedInRole, setSignedInRole] = useState<string | null>(null);
   const [savingBaseline, setSavingBaseline] = useState(false);
   const [baselineError, setBaselineError] = useState("");
   const [upgradeAssessments, setUpgradeAssessments] = useState<UpgradeAssessment[]>([]);
@@ -244,7 +237,7 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
   useEffect(() => {
     void params.then((value) => setId(value.id));
     const requested = new URLSearchParams(window.location.search).get("tab");
-    if (requested === "drift" || requested === "upgrade" || requested === "security" || requested === "remediation") {
+    if (requested === "drift" || requested === "upgrade" || requested === "security" || requested === "remediation" || requested === "reports") {
       setTab(requested);
     }
   }, [params]);
@@ -328,13 +321,13 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
       const result = await loadDashboardJson<{ role?: string }>("/api/backend/api/v1/me", "identity");
       if (cancelled) return;
       setIsProviderAdmin(result.status === "ok" && result.data.role === "provider_admin");
+      setSignedInRole(result.status === "ok" && typeof result.data.role === "string" ? result.data.role : null);
     }
 
     void loadHealth();
     void loadList<DriftFinding>("drift", setDriftFindings, isDriftFinding);
     void loadList<UpgradeAssessment>("upgrade", setUpgradeAssessments, isUpgradeAssessment);
     void loadList<SecurityFinding>("security", setSecurityFindings, isSecurityFinding);
-    void loadList<RemediationItem>("remediation", setRemediationItems, isRemediationItem);
     void loadBaseline();
     void loadIdentityRole();
     return () => { cancelled = true; };
@@ -446,7 +439,7 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
             onClick={() => setTab(item.key)}
           >
             {item.label}
-            {item.key === "remediation" ? " · planned" : ""}
+            
           </button>
         ))}
       </div>
@@ -856,37 +849,13 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
 
       {tab === "remediation" ? (
         <div role="tabpanel" id="panel-remediation" aria-labelledby="tab-remediation">
-          <div className="alert alert-info" role="note">
-            <p><strong>Planned engine (Phase 8).</strong> Customer reports and remediation tracking are not yet implemented as an automated workflow. This view shows only remediation items already stored for this cluster.</p>
-          </div>
-          <section className="card" aria-label="Stored remediation items">
-            <h2>Stored remediation items</h2>
-            {moduleLoading.remediation ? (
-              <div aria-busy="true" aria-label="Loading remediation items"><div className="skeleton" style={{ height: 120 }} /></div>
-            ) : moduleErrors.remediation ? (
-              <ErrorAlert message={moduleErrors.remediation} />
-            ) : remediationItems.length === 0 ? (
-              <p className="muted">No remediation items are stored for this cluster.</p>
-            ) : (
-              <div className="table-wrap"><table className="data">
-                <thead><tr><th scope="col">Title</th><th scope="col">Priority</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Resolved</th></tr></thead>
-                <tbody>
-                  {remediationItems.map((item) => (
-                    <tr key={item.id}>
-                      <td>
-                        <div>{item.title}</div>
-                        {item.description ? <div className="muted small">{item.description}</div> : null}
-                      </td>
-                      <td><SeverityBadge severity={item.priority} /></td>
-                      <td>{item.status}</td>
-                      <td>{formatDateTime(item.created_at)}</td>
-                      <td>{formatDateTime(item.resolved_at)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table></div>
-            )}
-          </section>
+          <RemediationWorkspace clusterId={id} canWrite={canWritePhase8(signedInRole)} />
+        </div>
+      ) : null}
+
+      {tab === "reports" ? (
+        <div role="tabpanel" id="panel-reports" aria-labelledby="tab-reports">
+          <ReportsWorkspace clusterId={id} canWrite={canWritePhase8(signedInRole)} />
         </div>
       ) : null}
     </AppShell>
