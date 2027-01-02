@@ -71,17 +71,32 @@ func (r *Runner) Run(ctx context.Context) error {
 }
 
 func (r *Runner) runOnce(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+
+	r.log("collector collection started")
+
 	collectionCtx, cancel := context.WithTimeout(ctx, r.config.CollectionLimit)
 	snapshot, err := r.collector.Collect(collectionCtx, r.config.Version)
 	cancel()
+
 	if err != nil {
 		if ctx.Err() == nil {
-			r.log("collector collection failed")
+			r.log("collector collection failed: " + err.Error())
 		}
 		return
 	}
-	if err := r.deliver(ctx, snapshot); err != nil && ctx.Err() == nil {
-		r.log("collector snapshot delivery failed")
+
+	if err := r.deliver(ctx, snapshot); err != nil {
+		if ctx.Err() == nil {
+			r.log("collector snapshot delivery failed: " + err.Error())
+		}
+		return
+	}
+
+	if ctx.Err() == nil {
+		r.log("collector snapshot delivered")
 	}
 }
 
