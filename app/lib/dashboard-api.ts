@@ -111,22 +111,92 @@ function isNullableFiniteNumber(value: unknown): boolean {
   return value === null || (typeof value === "number" && Number.isFinite(value));
 }
 
-// Structural validation of a health response body. Every required
-// HealthView field must be present with the right type — in
-// particular has_snapshot must be a real boolean: {}, a missing
-// field, or "false"/1 are all INVALID, never "no snapshot".
+function isFiniteNumber(value: unknown): boolean {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isStringRecord(value: unknown): boolean {
+  return isRecord(value) && Object.values(value).every((entry) => typeof entry === "string");
+}
+
+// Nested inventory guards, mirroring the collector snapshot contract
+// (services/collector/contract/snapshot.go): when a snapshot exists
+// the summary always carries nodes/pods/deployments/events arrays
+// (the collector initializes them non-nil) whose entries have the
+// field types checked here. Optional collector fields are
+// omitempty, so they may be absent but never mistyped.
+function isSnapshotNode(value: unknown): boolean {
+  return isRecord(value) &&
+    typeof value.name === "string" &&
+    typeof value.ready === "boolean" &&
+    (value.kubelet_version === undefined || typeof value.kubelet_version === "string");
+}
+
+function isSnapshotPod(value: unknown): boolean {
+  return isRecord(value) &&
+    typeof value.namespace === "string" &&
+    typeof value.name === "string" &&
+    typeof value.phase === "string" &&
+    typeof value.ready === "boolean" &&
+    (value.reason === undefined || typeof value.reason === "string");
+}
+
+function isSnapshotDeployment(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (typeof value.namespace !== "string" || typeof value.name !== "string") return false;
+  if (!isFiniteNumber(value.desired) || !isFiniteNumber(value.ready) ||
+      !isFiniteNumber(value.available) || !isFiniteNumber(value.updated)) return false;
+  if (value.labels !== undefined && !isStringRecord(value.labels)) return false;
+  if (value.containers !== undefined) {
+    if (!Array.isArray(value.containers)) return false;
+    for (const container of value.containers) {
+      if (!isRecord(container) || typeof container.name !== "string" || typeof container.image !== "string") return false;
+      if (container.env_names !== undefined &&
+          !(Array.isArray(container.env_names) && container.env_names.every((name) => typeof name === "string"))) return false;
+    }
+  }
+  return true;
+}
+
+function isSnapshotEvent(value: unknown): boolean {
+  return isRecord(value) &&
+    typeof value.namespace === "string" &&
+    typeof value.name === "string" &&
+    typeof value.reason === "string" &&
+    typeof value.type === "string" &&
+    typeof value.message === "string" &&
+    isFiniteNumber(value.count);
+}
+
+function isValidInventory(summary: Record<string, unknown>): boolean {
+  if (summary.server_version !== undefined && typeof summary.server_version !== "string") return false;
+  if (!Array.isArray(summary.nodes) || !summary.nodes.every(isSnapshotNode)) return false;
+  if (!Array.isArray(summary.pods) || !summary.pods.every(isSnapshotPod)) return false;
+  if (!Array.isArray(summary.deployments) || !summary.deployments.every(isSnapshotDeployment)) return false;
+  if (!Array.isArray(summary.events) || !summary.events.every(isSnapshotEvent)) return false;
+  return true;
+}
+
+// Structural validation of a health response body, mirroring the Go
+// health handler contract (services/api/internal/health): every
+// field is always serialized, so each must be present with the
+// right type — in particular has_snapshot must be a real boolean
+// ({}, a missing field, or "false"/1 are INVALID, never
+// "no snapshot"), updated_at is always a timestamp string, and a
+// present snapshot must carry a contract-valid nested inventory.
 export function isHealthView(value: unknown): value is HealthView {
   if (!isRecord(value)) return false;
   if (typeof value.cluster_id !== "string") return false;
   if (typeof value.name !== "string") return false;
   if (typeof value.status !== "string") return false;
+  if (typeof value.updated_at !== "string") return false;
   if (typeof value.has_snapshot !== "boolean") return false;
   if (typeof value.stale !== "boolean") return false;
   if (!isNullableString(value.collected_at)) return false;
   if (!isNullableFiniteNumber(value.schema_version)) return false;
   if (!isNullableString(value.collector_version)) return false;
   if (!isRecord(value.summary)) return false;
-  if (value.updated_at !== undefined && typeof value.updated_at !== "string") return false;
+  if (value.has_snapshot && !isValidInventory(value.summary)) return false;
   return true;
 }
 
@@ -136,16 +206,88 @@ const INVALID_HEALTH_MESSAGE =
 // Extract a required list field from a module payload (drift /
 // upgrade / security / remediation). Returns null when the payload
 // is not an object, the field is missing or not an array, or any
-// element is not an object — callers must show a section error for
-// null, never an empty list. A genuine empty array returns [].
-export function moduleList<T>(payload: unknown, key: string): T[] | null {
+// element fails the item guard — callers must show a section error
+// for null, never an empty or partial list. A genuine empty array
+// returns []. Without a guard, elements must at least be objects.
+export function moduleList<T>(
+  payload: unknown,
+  key: string,
+  isValidItem?: (item: unknown) => boolean,
+): T[] | null {
   if (!isRecord(payload)) return null;
   const value = payload[key];
   if (!Array.isArray(value)) return null;
   for (const item of value) {
-    if (!isRecord(item)) return null;
+    if (isValidItem ? !isValidItem(item) : !isRecord(item)) return null;
   }
   return value as T[];
+}
+
+function isNullableStringField(value: Record<string, unknown>, key: string): boolean {
+  return key in value && isNullableString(value[key]);
+}
+
+// Per-record guards mirroring the Go list contracts in
+// services/api/internal/modules/modules.go. Non-pointer string/int/
+// bool fields are always serialized as that type; pointer fields
+// (*string/*time) serialize as the value or null; json.RawMessage
+// fields (expected/observed/blockers/findings/evidence/details)
+// serialize as arbitrary JSON or null, so only their presence is
+// part of the contract — the UI renders those defensively.
+export function isDriftFinding(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return typeof value.id === "string" &&
+    typeof value.resource_kind === "string" &&
+    isNullableStringField(value, "resource_namespace") &&
+    typeof value.resource_name === "string" &&
+    typeof value.severity === "string" &&
+    typeof value.message === "string" &&
+    typeof value.finding_key === "string" &&
+    isFiniteNumber(value.baseline_revision) &&
+    "expected" in value && "observed" in value &&
+    typeof value.status === "string" &&
+    typeof value.detected_at === "string" &&
+    typeof value.last_seen_at === "string" &&
+    isFiniteNumber(value.reopen_count) &&
+    isNullableStringField(value, "remediated_at");
+}
+
+export function isUpgradeAssessment(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return typeof value.id === "string" &&
+    typeof value.current_version === "string" &&
+    typeof value.target_version === "string" &&
+    typeof value.status === "string" &&
+    "blockers" in value && "findings" in value && "evidence" in value &&
+    typeof value.dataset_version === "string" &&
+    typeof value.evaluated_at === "string" &&
+    isNullableStringField(value, "snapshot_collection_id") &&
+    isNullableStringField(value, "snapshot_collected_at") &&
+    typeof value.stale === "boolean";
+}
+
+export function isSecurityFinding(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return typeof value.id === "string" &&
+    typeof value.category === "string" &&
+    typeof value.severity === "string" &&
+    typeof value.title === "string" &&
+    "details" in value &&
+    typeof value.detected_at === "string" &&
+    isNullableStringField(value, "resolved_at");
+}
+
+export function isRemediationItem(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return typeof value.id === "string" &&
+    typeof value.title === "string" &&
+    typeof value.description === "string" &&
+    typeof value.priority === "string" &&
+    typeof value.status === "string" &&
+    isNullableStringField(value, "source_type") &&
+    isNullableStringField(value, "source_id") &&
+    typeof value.created_at === "string" &&
+    isNullableStringField(value, "resolved_at");
 }
 
 // Minimal structural shape of a drift baseline the UI depends on.
@@ -181,6 +323,19 @@ export function parseDriftBaseline(payload: unknown): BaselineParseResult {
       !Number.isFinite(deployment.replicas)
     ) {
       return { ok: false };
+    }
+    // DeploymentBaseline optional fields (drift engine contract):
+    // severity is omitempty string; containers/labels/env_names have
+    // no omitempty, so a stored baseline may carry them as null.
+    if (deployment.severity !== undefined && typeof deployment.severity !== "string") return { ok: false };
+    if (deployment.labels !== undefined && deployment.labels !== null && !isStringRecord(deployment.labels)) return { ok: false };
+    if (deployment.containers !== undefined && deployment.containers !== null) {
+      if (!Array.isArray(deployment.containers)) return { ok: false };
+      for (const container of deployment.containers) {
+        if (!isRecord(container) || typeof container.name !== "string" || typeof container.image !== "string") return { ok: false };
+        if (container.env_names !== undefined && container.env_names !== null &&
+            !(Array.isArray(container.env_names) && container.env_names.every((name) => typeof name === "string"))) return { ok: false };
+      }
     }
   }
   return { ok: true, baseline: baseline as unknown as DriftBaselineView };

@@ -6,7 +6,11 @@ import assert from "node:assert/strict";
 import {
   describeDashboardError,
   fetchClusterHealth,
+  isDriftFinding,
   isHealthView,
+  isRemediationItem,
+  isSecurityFinding,
+  isUpgradeAssessment,
   loadDashboardJson,
   moduleList,
   parseDriftBaseline,
@@ -94,9 +98,15 @@ console.log("Dashboard API load/classify tests: PASS");
 // failure are four distinct outcomes.
 const healthBody = (hasSnapshot) => ({
   cluster_id: "c1", name: "alpha", status: hasSnapshot ? "healthy" : "unknown",
+  updated_at: "2026-12-31T10:00:00Z",
   collected_at: hasSnapshot ? "2026-12-31T10:00:00Z" : null,
   has_snapshot: hasSnapshot, stale: false,
-  schema_version: 1, collector_version: "0.2.0", summary: {},
+  schema_version: 1, collector_version: "0.2.0",
+  // A real snapshot summary always carries the four inventory arrays
+  // (collector initializes them non-nil); no-snapshot is {}.
+  summary: hasSnapshot
+    ? { server_version: "v1.34.0", nodes: [], pods: [], deployments: [], events: [] }
+    : {},
 });
 
 const h401 = await fetchClusterHealth("c1", fakeFetch({ status: 401, body: { error: "unauthorized" } }));
@@ -149,6 +159,7 @@ console.log("Dashboard health-result classification tests: PASS");
 // and "false"/1 must not classify as no-snapshot.
 const validHealthBase = {
   cluster_id: "c1", name: "alpha", status: "unknown",
+  updated_at: "2026-12-31T10:00:00Z",
   collected_at: null, has_snapshot: false, stale: false,
   schema_version: null, collector_version: null, summary: {},
 };
@@ -158,8 +169,7 @@ const missingClusterId = { ...validHealthBase };
 delete missingClusterId.cluster_id;
 
 assert.equal(isHealthView(validHealthBase), true, "valid no-snapshot body passes");
-assert.equal(isHealthView({ ...validHealthBase, has_snapshot: true, collected_at: "2026-12-31T10:00:00Z", summary: { nodes: [] } }), true, "valid snapshot body passes");
-assert.equal(isHealthView({ ...validHealthBase, updated_at: "2026-12-31T10:00:00Z" }), true, "optional updated_at string passes");
+assert.equal(isHealthView({ ...validHealthBase, has_snapshot: true, collected_at: "2026-12-31T10:00:00Z", summary: { nodes: [], pods: [], deployments: [], events: [] } }), true, "valid snapshot body passes");
 assert.equal(isHealthView({}), false, "empty object is not a health view");
 assert.equal(isHealthView(null), false);
 assert.equal(isHealthView([]), false);
@@ -179,6 +189,9 @@ assert.equal(isHealthView({ ...validHealthBase, collector_version: false }), fal
 assert.equal(isHealthView({ ...validHealthBase, summary: [] }), false, "summary array");
 assert.equal(isHealthView({ ...validHealthBase, summary: null }), false);
 assert.equal(isHealthView({ ...validHealthBase, updated_at: 42 }), false, "present-but-mistyped updated_at");
+const missingUpdatedAt = { ...validHealthBase };
+delete missingUpdatedAt.updated_at;
+assert.equal(isHealthView(missingUpdatedAt), false, "updated_at is always serialized by the health handler");
 
 const invEmpty = await fetchClusterHealth("c1", fakeFetch({ body: {} }));
 assert.equal(invEmpty.kind, "invalid-response", "HTTP 200 {} is invalid, not no-snapshot");
@@ -198,6 +211,58 @@ const stillValidNone = await fetchClusterHealth("c1", fakeFetch({ body: validHea
 assert.equal(stillValidNone.kind, "no-snapshot", "genuinely valid no-snapshot body still classifies as no-snapshot");
 
 console.log("Dashboard health response-validation tests: PASS");
+
+// --- nested health inventory validation (PR #58 final hardening) ---
+// Mirrors the collector snapshot contract: a snapshot summary always
+// carries nodes/pods/deployments/events arrays with typed entries.
+const snapWith = (summary) => ({
+  ...validHealthBase,
+  has_snapshot: true,
+  collected_at: "2026-12-31T10:00:00Z",
+  summary,
+});
+const emptyInventory = { nodes: [], pods: [], deployments: [], events: [] };
+const fullInventory = {
+  server_version: "v1.34.0",
+  nodes: [{ name: "node-1", ready: true, kubelet_version: "v1.34.0" }],
+  pods: [{ namespace: "default", name: "web-abc", phase: "Running", ready: true, reason: "Running" }],
+  deployments: [{
+    namespace: "default", name: "web", desired: 2, ready: 2, available: 2, updated: 2,
+    labels: { app: "web" },
+    containers: [{ name: "app", image: "nginx:1.27", env_names: ["MODE"] }],
+  }],
+  events: [{ namespace: "default", name: "web-abc", reason: "Pulled", type: "Normal", count: 1, message: "ok" }],
+};
+
+assert.equal(isHealthView(snapWith(emptyInventory)), true, "empty inventory arrays are valid");
+assert.equal(isHealthView(snapWith(fullInventory)), true, "contract-shaped populated inventory is valid");
+assert.equal(isHealthView(snapWith({ pods: [], deployments: [], events: [] })), false, "missing nodes array");
+assert.equal(isHealthView(snapWith({ ...emptyInventory, nodes: "x" })), false);
+assert.equal(isHealthView(snapWith({ ...emptyInventory, nodes: [{}] })), false, "node missing name/ready");
+assert.equal(isHealthView(snapWith({ ...emptyInventory, nodes: [{ name: "n", ready: "yes" }] })), false, "node ready must be boolean");
+assert.equal(isHealthView(snapWith({ ...emptyInventory, nodes: [{ name: "n", ready: true, kubelet_version: 5 }] })), false);
+assert.equal(isHealthView(snapWith({ ...emptyInventory, pods: [{ namespace: "d", name: "p", ready: true }] })), false, "pod missing phase");
+assert.equal(isHealthView(snapWith({ ...emptyInventory, pods: [{ namespace: "d", name: "p", phase: "Running", ready: 1 }] })), false, "pod ready must be boolean");
+assert.equal(isHealthView(snapWith({ ...emptyInventory, deployments: [{ namespace: "d", name: "w", desired: "2", ready: 2, available: 2, updated: 2 }] })), false, "deployment counts must be numbers");
+assert.equal(isHealthView(snapWith({ ...emptyInventory, deployments: [{ namespace: "d", name: "w", desired: 2, ready: 2, available: 2 }] })), false, "deployment missing updated");
+assert.equal(isHealthView(snapWith({ ...emptyInventory, deployments: [{ namespace: "d", name: "w", desired: 2, ready: 2, available: 2, updated: 2, labels: { app: 1 } }] })), false, "label values must be strings");
+assert.equal(isHealthView(snapWith({ ...emptyInventory, deployments: [{ namespace: "d", name: "w", desired: 2, ready: 2, available: 2, updated: 2, containers: "x" }] })), false);
+assert.equal(isHealthView(snapWith({ ...emptyInventory, deployments: [{ namespace: "d", name: "w", desired: 2, ready: 2, available: 2, updated: 2, containers: [{ name: "app" }] }] })), false, "container missing image");
+assert.equal(isHealthView(snapWith({ ...emptyInventory, deployments: [{ namespace: "d", name: "w", desired: 2, ready: 2, available: 2, updated: 2, containers: [{ name: "app", image: "i", env_names: "MODE" }] }] })), false, "env_names must be an array");
+assert.equal(isHealthView(snapWith({ ...emptyInventory, deployments: [{ namespace: "d", name: "w", desired: 2, ready: 2, available: 2, updated: 2, containers: [{ name: "app", image: "i", env_names: [1] }] }] })), false, "env_names entries must be strings");
+assert.equal(isHealthView(snapWith({ ...emptyInventory, events: [{ namespace: "d", name: "p", reason: "R", type: "Warning", count: "3", message: "m" }] })), false, "event count must be a number");
+assert.equal(isHealthView(snapWith({ ...emptyInventory, events: [{ namespace: "d", name: "p", reason: "R", type: "Warning", count: 3 }] })), false, "event missing message");
+assert.equal(isHealthView(snapWith({ ...emptyInventory, server_version: 123 })), false, "server_version must be a string");
+
+const invNested = await fetchClusterHealth("c1", fakeFetch({
+  body: snapWith({ ...emptyInventory, deployments: [{ namespace: "d", name: "w", desired: "2", ready: 2, available: 2, updated: 2 }] }),
+}));
+assert.equal(invNested.kind, "invalid-response", "malformed nested inventory is invalid-response, not snapshot");
+
+const validSnap = await fetchClusterHealth("c1", fakeFetch({ body: snapWith(fullInventory) }));
+assert.equal(validSnap.kind, "snapshot", "contract-valid populated inventory classifies as snapshot");
+
+console.log("Dashboard nested health-inventory validation tests: PASS");
 
 // --- module-section isolation (PR #58 review, Issue 2) ---
 // Per-section loads on the cluster workspace use the "module"
@@ -271,6 +336,103 @@ assert.equal(parseDriftBaseline({ baseline: { id: "b1", revision: 2, created_at:
 assert.equal(parseDriftBaseline({ baseline: { id: "b1", revision: 2, created_at: "t", deployments: [{ namespace: "default", name: "web", replicas: "3" }] } }).ok, false);
 
 console.log("Dashboard module response-validation tests: PASS");
+
+// --- per-record module validation (PR #58 final hardening) ---
+// Guards mirror the Go list contracts (modules.go): non-pointer
+// fields are always that JSON type, pointer fields are value-or-null,
+// RawMessage fields are present with arbitrary JSON or null.
+const without = (obj, key) => { const copy = { ...obj }; delete copy[key]; return copy; };
+
+const driftFinding = {
+  id: "d1", resource_kind: "Deployment", resource_namespace: "default",
+  resource_name: "web", severity: "warning", message: "replicas differ",
+  finding_key: "Deployment/default/web/replicas", baseline_revision: 3,
+  expected: { replicas: 2 }, observed: { replicas: 1 },
+  status: "open", detected_at: "2026-12-31T09:00:00Z", last_seen_at: "2026-12-31T10:00:00Z",
+  reopen_count: 0, remediated_at: null,
+};
+assert.equal(isDriftFinding(driftFinding), true, "contract-shaped drift finding passes");
+assert.equal(isDriftFinding({ ...driftFinding, resource_namespace: null }), true, "cluster-scoped finding: null namespace");
+assert.equal(isDriftFinding({ ...driftFinding, expected: null, observed: null }), true, "RawMessage null is contract-valid");
+assert.equal(isDriftFinding({ ...driftFinding, remediated_at: "2026-12-31T11:00:00Z" }), true);
+assert.equal(isDriftFinding(null), false);
+assert.equal(isDriftFinding({ ...driftFinding, id: 42 }), false);
+assert.equal(isDriftFinding(without(driftFinding, "finding_key")), false, "missing finding_key");
+assert.equal(isDriftFinding({ ...driftFinding, resource_namespace: 7 }), false);
+assert.equal(isDriftFinding({ ...driftFinding, baseline_revision: "3" }), false);
+assert.equal(isDriftFinding(without(driftFinding, "expected")), false, "missing expected (RawMessage key must be present)");
+assert.equal(isDriftFinding({ ...driftFinding, detected_at: 123 }), false);
+assert.equal(isDriftFinding({ ...driftFinding, reopen_count: "0" }), false);
+assert.equal(isDriftFinding({ ...driftFinding, remediated_at: 5 }), false);
+assert.equal(isDriftFinding({ ...driftFinding, status: null }), false);
+
+const upgradeRecord = {
+  id: "u1", current_version: "v1.34.0", target_version: "v1.35.0", status: "warning",
+  blockers: [], findings: [{ code: "kubelet_skew" }], evidence: { kubelet_minor_versions: ["v1.34.0"] },
+  dataset_version: "2026.1", evaluated_at: "2026-12-31T10:00:00Z",
+  snapshot_collection_id: "col-1", snapshot_collected_at: "2026-12-31T09:59:00Z", stale: false,
+};
+assert.equal(isUpgradeAssessment(upgradeRecord), true, "contract-shaped upgrade assessment passes");
+assert.equal(isUpgradeAssessment({ ...upgradeRecord, snapshot_collection_id: null, snapshot_collected_at: null, evidence: null }), true, "legacy/nullables pass");
+assert.equal(isUpgradeAssessment({ ...upgradeRecord, current_version: "" }), true, "empty string version is contract-valid (legacy row)");
+assert.equal(isUpgradeAssessment(without(upgradeRecord, "stale")), false, "stale is always serialized by the handler");
+assert.equal(isUpgradeAssessment({ ...upgradeRecord, stale: "false" }), false);
+assert.equal(isUpgradeAssessment({ ...upgradeRecord, evaluated_at: 42 }), false);
+assert.equal(isUpgradeAssessment({ ...upgradeRecord, snapshot_collected_at: 42 }), false);
+assert.equal(isUpgradeAssessment({ ...upgradeRecord, current_version: null }), false, "non-pointer string must not be null");
+assert.equal(isUpgradeAssessment(without(upgradeRecord, "findings")), false, "missing findings RawMessage key");
+assert.equal(isUpgradeAssessment(without(upgradeRecord, "dataset_version")), false);
+
+const securityRecord = {
+  id: "s1", category: "rbac", severity: "high", title: "Wildcard binding",
+  details: { binding: "admin" }, detected_at: "2026-12-31T09:00:00Z", resolved_at: null,
+};
+assert.equal(isSecurityFinding(securityRecord), true, "contract-shaped security finding passes");
+assert.equal(isSecurityFinding({ ...securityRecord, resolved_at: "2026-12-31T11:00:00Z" }), true);
+assert.equal(isSecurityFinding(without(securityRecord, "title")), false);
+assert.equal(isSecurityFinding(without(securityRecord, "details")), false, "missing details RawMessage key");
+assert.equal(isSecurityFinding({ ...securityRecord, resolved_at: 5 }), false);
+assert.equal(isSecurityFinding({ ...securityRecord, severity: null }), false);
+
+const remediationRecord = {
+  id: "r1", title: "Scale web", description: "Replicas drifted", priority: "high",
+  status: "open", source_type: "drift_finding", source_id: "d1",
+  created_at: "2026-12-31T09:00:00Z", resolved_at: null,
+};
+assert.equal(isRemediationItem(remediationRecord), true, "contract-shaped remediation item passes");
+assert.equal(isRemediationItem({ ...remediationRecord, source_type: null, source_id: null }), true, "null source pointers pass");
+assert.equal(isRemediationItem({ ...remediationRecord, description: null }), false, "description is a non-pointer Go string");
+assert.equal(isRemediationItem(without(remediationRecord, "priority")), false);
+assert.equal(isRemediationItem({ ...remediationRecord, created_at: 42 }), false);
+assert.equal(isRemediationItem({ ...remediationRecord, source_id: 7 }), false);
+
+// One malformed record invalidates the whole section list — never a
+// partial list, never an empty list. Valid empty stays empty.
+assert.equal(moduleList({ drift: [driftFinding, { id: "bad" }] }, "drift", isDriftFinding), null, "malformed sibling rejects the list");
+assert.deepEqual(moduleList({ drift: [driftFinding] }, "drift", isDriftFinding), [driftFinding]);
+assert.deepEqual(moduleList({ drift: [] }, "drift", isDriftFinding), [], "valid empty drift list stays empty");
+assert.deepEqual(moduleList({ upgrade: [] }, "upgrade", isUpgradeAssessment), []);
+assert.deepEqual(moduleList({ security: [] }, "security", isSecurityFinding), []);
+assert.deepEqual(moduleList({ remediation: [] }, "remediation", isRemediationItem), []);
+assert.equal(moduleList({ upgrade: [{ id: "u1" }] }, "upgrade", isUpgradeAssessment), null, "truncated upgrade record rejects");
+
+// Baseline deployment optionals per DeploymentBaseline contract.
+const baselineWith = (deployment) => parseDriftBaseline({ baseline: { id: "b1", revision: 1, created_at: "t", deployments: [deployment] } });
+const baseDeployment = { namespace: "default", name: "web", replicas: 3 };
+assert.equal(baselineWith(baseDeployment).ok, true, "minimal deployment passes");
+assert.equal(baselineWith({ ...baseDeployment, severity: "warning" }).ok, true);
+assert.equal(baselineWith({ ...baseDeployment, severity: 3 }).ok, false);
+assert.equal(baselineWith({ ...baseDeployment, labels: { app: "web" } }).ok, true);
+assert.equal(baselineWith({ ...baseDeployment, labels: null }).ok, true, "null labels (no omitempty) pass");
+assert.equal(baselineWith({ ...baseDeployment, labels: { app: 1 } }).ok, false, "label values must be strings");
+assert.equal(baselineWith({ ...baseDeployment, containers: null }).ok, true, "null containers pass");
+assert.equal(baselineWith({ ...baseDeployment, containers: [{ name: "app", image: "nginx:1.27", env_names: ["MODE"] }] }).ok, true);
+assert.equal(baselineWith({ ...baseDeployment, containers: [{ name: "app", image: "nginx:1.27", env_names: null }] }).ok, true);
+assert.equal(baselineWith({ ...baseDeployment, containers: [{ name: "app" }] }).ok, false, "container missing image");
+assert.equal(baselineWith({ ...baseDeployment, containers: [{ name: "app", image: "i", env_names: "MODE" }] }).ok, false);
+assert.equal(baselineWith({ ...baseDeployment, containers: [{ name: "app", image: "i", env_names: [1] }] }).ok, false, "env_names entries must be strings");
+
+console.log("Dashboard per-record module validation tests: PASS");
 
 // --- dashboard-metrics derivations (Phase 3) ---
 // Only real API shapes are summarized: no snapshot is ever healthy,

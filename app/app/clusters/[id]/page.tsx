@@ -4,7 +4,16 @@ import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import AppShell from "@/components/AppShell";
 import { ErrorAlert, SeverityBadge, StaleBadge, StatusBadge, formatDateTime } from "@/components/ui";
-import { fetchClusterHealth, loadDashboardJson, moduleList, parseDriftBaseline } from "@/lib/dashboard-api";
+import {
+  fetchClusterHealth,
+  isDriftFinding,
+  isRemediationItem,
+  isSecurityFinding,
+  isUpgradeAssessment,
+  loadDashboardJson,
+  moduleList,
+  parseDriftBaseline,
+} from "@/lib/dashboard-api";
 import { snapshotInventory, type EffectiveStatus } from "@/lib/dashboard-metrics";
 
 type Health = {
@@ -265,6 +274,7 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
     async function loadList<T>(
       key: "drift" | "upgrade" | "security" | "remediation",
       apply: (items: T[]) => void,
+      isValidItem: (item: unknown) => boolean,
     ) {
       markLoading(key, true);
       const result = await loadDashboardJson<unknown>(`${base}/${key}`, "module");
@@ -276,7 +286,7 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
       // Runtime-validate the payload: a missing/mistyped list field
       // is a section error, never a silently empty findings list. A
       // genuine empty array still validates and renders as empty.
-      const items = moduleList<T>(result.data, key);
+      const items = moduleList<T>(result.data, key, isValidItem);
       if (items === null) {
         markError(key, `${SECTION_LABELS[key]} could not be loaded: the API returned an incomplete or malformed response.`);
         return;
@@ -312,10 +322,10 @@ export default function ClusterHealthPage({ params }: { params: Promise<{ id: st
     }
 
     void loadHealth();
-    void loadList<DriftFinding>("drift", setDriftFindings);
-    void loadList<UpgradeAssessment>("upgrade", setUpgradeAssessments);
-    void loadList<SecurityFinding>("security", setSecurityFindings);
-    void loadList<RemediationItem>("remediation", setRemediationItems);
+    void loadList<DriftFinding>("drift", setDriftFindings, isDriftFinding);
+    void loadList<UpgradeAssessment>("upgrade", setUpgradeAssessments, isUpgradeAssessment);
+    void loadList<SecurityFinding>("security", setSecurityFindings, isSecurityFinding);
+    void loadList<RemediationItem>("remediation", setRemediationItems, isRemediationItem);
     void loadBaseline();
     void loadIdentityRole();
     return () => { cancelled = true; };

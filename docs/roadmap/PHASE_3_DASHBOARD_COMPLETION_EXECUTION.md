@@ -283,3 +283,45 @@ Verified: `typecheck`, `test:dashboard` (7 PASS lines),
 `test:auth`, production build, route smoke checks, independent diff
 inspection. No auth/RBAC/BFF/RLS changes. Not merged; CI on the new
 head must be green first.
+
+## 9. Deep validation against Go contracts (2027-01-02)
+
+Final hardening: validators now mirror the actual Go response
+contracts, inspected in source before coding
+(`services/api/internal/health/health.go`,
+`services/api/internal/modules/modules.go`,
+`services/api/internal/drift/{handlers,engine}.go`,
+`services/collector/contract/snapshot.go`).
+
+- **Nested health inventory**: when `has_snapshot` is true the
+  summary must carry `nodes`/`pods`/`deployments`/`events` arrays
+  (the collector initializes them non-nil, so they serialize as
+  arrays, never null) with per-entry field types (strings, booleans,
+  finite counts; omitempty optionals — `server_version`,
+  `kubelet_version`, `reason`, `labels`, `containers`, `env_names`
+  — may be absent but never mistyped). `updated_at` is now required
+  (the Go handler always serializes it). Violations →
+  `invalid-response` → Health unavailable, never No snapshot yet.
+- **Per-record module guards**: drift/upgrade/security/remediation
+  items are validated field-by-field (`isDriftFinding`,
+  `isUpgradeAssessment`, `isSecurityFinding`, `isRemediationItem`):
+  non-pointer Go fields must be exactly that JSON type, pointer
+  fields value-or-null, `json.RawMessage` fields (expected/
+  observed, blockers/findings/evidence, details) key-present with
+  arbitrary JSON — matching how the Go structs serialize. One
+  malformed record invalidates the section's whole list (section
+  error, never partial/empty rendering); genuine empty lists still
+  pass. Baseline deployments additionally validate `severity`,
+  `labels` (string record or null), and `containers`/`env_names`
+  (null or typed arrays) per `DeploymentBaseline`.
+- **Fixtures aligned**: frontend test fixtures were looser than the
+  Go contracts (missing `updated_at`, partial snapshot summaries);
+  updated to contract shapes, which the new tests assert both ways
+  (malformed nested fields/missing fields/wrong types rejected;
+  valid empty inventories/lists/baseline-null preserved).
+- Verified: `typecheck`, `test:dashboard` (9 PASS lines incl.
+  nested-inventory and per-record suites), `test:auth`, production
+  build, smoke checks, independent diff review (3 code/test files;
+  no backend/auth/RBAC/BFF/RLS changes). Still not merged; CI on
+  the new head must be green (its live harnesses exercise these
+  validators against real Go responses).
