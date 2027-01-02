@@ -22,7 +22,7 @@ jobs:
           ref: arena/1f56009f-kubernets
       - uses: actions/setup-go@v5
         with:
-          go-version-file: services/api/go.mod
+          go-version: '1.26.x'
       - name: Format Phase 8 Go files
         run: |
           gofmt -w \
